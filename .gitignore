@@ -1,0 +1,13 @@
+node_modules/
+dist/
+# only the map that comes with the app is kept
+public/overview/*
+!public/overview/198_635.json
+public/cells/*
+!public/cells/1981_6352.*
+!public/cells/1981_6353.*
+!public/cells/1982_6352.*
+!public/cells/1982_6353.*
+tools/.cache/
+__pycache__/
+*.log

@@ -1,0 +1,215 @@
+/**
+ * A train: its front walks the track and leaves a trail behind, along which the cars are placed. Driven by notches
+ * (power and brake), by hand or by the automatic driver that calls at every station.
+ */
+import * as THREE from './engine';
+import { mergeGeometries } from './engine';
+import type { Point, Spot, Track } from './track';
+
+const CAR = 19.6, GAP = 0.4;
+export const POWER = 5, BRAKE = 8; // notches
+const LIMIT = 200 / 3.6;
+const TRAM_CAR = 13, TRAM_LIMIT = 50 / 3.6;
+
+/** The colour of a line, going by its name. */
+export function lineColor(name: string) {
+  const table: [string, number][] = [['山手', 0x9acd32], ['中央', 0xf15a22], ['京浜東北', 0x00b2e5], ['総武', 0xffd400], ['埼京', 0x00ac84], ['東海道', 0xf68b1e], ['常磐', 0x00b261], ['京葉', 0xc9242f], ['横須賀', 0x0067c0], ['東急', 0xda0442], ['京急', 0xe5171f], ['小田急', 0x0d82c7], ['西武', 0x36a9e1], ['東武', 0x0f6cc3], ['京王', 0xdd0077], ['荒川', 0xe86a92], ['世田谷', 0x3aa66b]];
+  return table.find(([k]) => name.includes(k))?.[1] ?? 0x4a7fb5;
+}
+
+interface Crumb { p: Point; spot: Spot; d: number }
+
+function carGeometry() {
+  const box = (w: number, h: number, l: number, y: number, z = 0) => new THREE.BoxGeometry(w, h, l).translate(0, y, z);
+  const body = mergeGeometries([box(2.95, 2.5, CAR, 2.35), box(2.6, 0.3, CAR - 0.6, 3.75)]);
+  const glass: THREE.BufferGeometry[] = [];
+  for (let z = -CAR / 2 + 2.6; z < CAR / 2 - 2; z += 2.4) glass.push(box(3.0, 0.95, 1.7, 2.65, z));
+  const under = mergeGeometries([box(2.5, 0.7, 3, 0.75, -6.5), box(2.5, 0.7, 3, 0.75, 6.5), box(2.2, 0.55, 6, 0.85)]);
+  return { body, glass: mergeGeometries(glass), under, stripe: box(3.0, 0.32, CAR + 0.02, 1.85), face: box(2.7, 1.2, 0.1, 2.85) };
+}
+const parts = carGeometry();
+const steel = new THREE.MeshStandardMaterial({ color: 0xc9ced3, roughness: 0.35, metalness: 0.7 });
+const glass = new THREE.MeshStandardMaterial({ color: 0x1d2a38, roughness: 0.15, metalness: 0.6, emissive: 0xfff1c9, emissiveIntensity: 0 });
+const dark = new THREE.MeshStandardMaterial({ color: 0x2a2c30, roughness: 0.8 });
+export const setTrainLights = (night: number) => (glass.emissiveIntensity = night * 0.7);
+
+export class Train {
+  readonly group = new THREE.Group();
+  readonly cars: THREE.Group[] = [];
+  private trail: Crumb[] = [];
+  private head: Spot;
+  private travelled = 0;
+  /** Metres per second. */
+  speed = 0;
+  /** Power when positive (up to POWER), brake when negative (down to -BRAKE). */
+  notch = -1;
+  auto = false;
+  /** Metres of clear track ahead, as far as the automatic driver knows. */
+  room = Infinity;
+  private stripe: THREE.MeshStandardMaterial;
+  /** -1 take the left branch, 1 the right, 0 straight on. */
+  steer = 0;
+  private wait = 0;
+  private served = '';
+  private turned = false;
+  readonly length: number;
+  name: string;
+  private car: number; // the length of one
+  private limit: number;
+
+  constructor(private track: Track, start: Spot, count = start.edge.tram ? 1 : 6, color?: number) {
+    this.car = start.edge.tram ? TRAM_CAR : CAR;
+    this.limit = start.edge.tram ? TRAM_LIMIT : LIMIT;
+    this.head = { ...start };
+    this.name = start.edge.name;
+    this.length = count * (this.car + GAP);
+    const stripe = (this.stripe = new THREE.MeshStandardMaterial({ color: color ?? lineColor(this.name), roughness: 0.5 }));
+    for (let i = 0; i < count; i++) {
+      const car = new THREE.Group();
+      for (const [g, m] of [[parts.body, steel], [parts.glass, glass], [parts.under, dark], [parts.stripe, stripe]] as const) {
+        const mesh = new THREE.Mesh(g, m);
+        mesh.castShadow = true;
+        mesh.scale.z = this.car / CAR;
+        car.add(mesh);
+      }
+      for (const end of [-1, 1]) {
+        if (!(i === 0 && end === 1) && !(i === count - 1 && end === -1)) continue;
+        const face = new THREE.Mesh(parts.face, dark);
+        face.position.z = (end * this.car) / 2;
+        car.add(face);
+      }
+      this.cars.push(car);
+      this.group.add(car);
+    }
+    // lay the trail backwards from the front
+    const back: Spot = { ...start, dir: start.dir === 1 ? -1 : 1 };
+    const crumbs: Crumb[] = [];
+    for (let d = 0; d <= this.length + 6; d += 3) {
+      crumbs.push({ p: track.point(back.edge, back.s, { x: 0, y: 0, z: 0 }), spot: { edge: back.edge, s: back.s, dir: back.dir === 1 ? -1 : 1 }, d: -d });
+      if (!track.advance(back, 3)) break;
+    }
+    this.trail = crumbs.reverse();
+    this.place();
+  }
+
+  /** Free what belongs to this train alone. */
+  dispose() {
+    this.stripe.dispose();
+  }
+
+  /** The front of the train. */
+  get spot(): Spot {
+    return this.head;
+  }
+
+  /** Where the middle of the train is on the track: stations are measured from here, as the middle calls at the mark. */
+  get middle(): Spot {
+    const d = this.travelled - this.length / 2;
+    return this.trail.find((c) => c.d >= d)?.spot ?? this.head;
+  }
+
+  /** Point `behind` metres back from the front. */
+  along(behind: number, out: Point): Point {
+    const t = this.trail, d = this.travelled - behind;
+    let lo = 0, hi = t.length - 1;
+    while (hi - lo > 1) {
+      const m = (lo + hi) >> 1;
+      if (t[m].d <= d) lo = m;
+      else hi = m;
+    }
+    const a = t[lo], b = t[hi], k = b.d === a.d ? 0 : (d - a.d) / (b.d - a.d);
+    out.x = a.p.x + (b.p.x - a.p.x) * k;
+    out.y = a.p.y + (b.p.y - a.p.y) * k;
+    out.z = a.p.z + (b.p.z - a.p.z) * k;
+    return out;
+  }
+
+  /** The station the automatic driver is about to leave, once it has stood there a while; else nothing. */
+  get leaving() {
+    return this.auto && this.wait > 0 && this.wait < 3 ? this.served : '';
+  }
+
+  /** Stand a while at a station that has been called at already: this train has come round to go back from it. */
+  hold(station: string, seconds: number) {
+    this.served = station;
+    this.wait = seconds;
+    this.turned = true;
+  }
+
+  /** The station a train that has turned round is standing at or has just left, so that it is not shown as the next. */
+  get leftBehind() {
+    return this.turned ? this.served : '';
+  }
+
+  /** Drive from the other end. Only while standing. */
+  reverse() {
+    if (this.speed > 0.1) return false;
+    const tail = this.trail.find((c) => c.d >= this.travelled - this.length) ?? this.trail[0];
+    // the same crumbs read the other way: the old tail is the new front
+    this.trail = this.trail.filter((c) => c.d >= tail.d).reverse()
+      .map((c) => ({ p: c.p, spot: { ...c.spot, dir: c.spot.dir === 1 ? -1 : 1 }, d: -c.d }));
+    this.head = { ...this.trail[this.trail.length - 1].spot };
+    this.travelled = -tail.d;
+    this.served = '';
+    this.place();
+    return true;
+  }
+
+  /** The automatic driver: keep to a sensible speed and stop with the front at each station's mark. */
+  private drive(dt: number) {
+    if (this.wait > 0) {
+      this.wait -= dt;
+      this.notch = -4;
+      return;
+    }
+    const next = this.track.nextStop(this.middle, 1500, this.served);
+    const ahead = next ? next.distance : Infinity;
+    // short of a train in front by twenty metres
+    const allowed = Math.min(75 / 3.6, this.limit, Math.sqrt(2 * 0.75 * Math.max(0, Math.min(ahead - 1, this.room - 20))));
+    this.notch = this.speed > allowed + 0.3 ? -Math.min(BRAKE, 2 + Math.round((this.speed - allowed) * 2)) : this.speed < allowed - 1.5 ? 4 : 0;
+    if (this.room <= 20) this.notch = -BRAKE;
+    if (next && ahead < 4 && this.speed < 1.5) {
+      this.speed = 0;
+      this.served = next.name;
+      this.turned = false;
+      this.wait = 8;
+    }
+  }
+
+  update(dt: number) {
+    if (this.auto) this.drive(dt);
+    const push = this.notch > 0 ? (this.notch / POWER) * 0.85 * Math.max(0.25, 1 - (this.speed / this.limit) ** 2) : 0;
+    const brake = this.notch < 0 ? (-this.notch / BRAKE) * 1.25 : 0;
+    this.speed = Math.max(0, Math.min(this.limit, this.speed + (push - brake - (this.speed > 0 ? 0.015 : 0)) * dt));
+    let step = this.speed * dt;
+    while (step > 0) {
+      const d = Math.min(step, 3);
+      step -= d;
+      const open = this.track.advance(this.head, d, this.steer);
+      this.travelled += d;
+      this.trail.push({ p: this.track.point(this.head.edge, this.head.s, { x: 0, y: 0, z: 0 }), spot: { ...this.head }, d: this.travelled });
+      if (!open) {
+        this.speed = 0;
+        if (this.auto) this.reverse();
+        break;
+      }
+    }
+    if (this.head.edge.name) this.name = this.head.edge.name;
+    // forget the trail well behind the tail
+    if (this.trail.length > 40 && this.trail[20].d < this.travelled - this.length - 30) this.trail.splice(0, 20);
+    this.place();
+  }
+
+  private place() {
+    const a = { x: 0, y: 0, z: 0 }, b = { x: 0, y: 0, z: 0 };
+    this.cars.forEach((car, i) => {
+      const front = i * (this.car + GAP);
+      this.along(front + 2.5, a);
+      this.along(front + this.car - 2.5, b);
+      const dx = a.x - b.x, dy = a.y - b.y, dz = a.z - b.z, flat = Math.hypot(dx, dz) || 1;
+      car.position.set((a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2);
+      car.rotation.order = 'YXZ';
+      car.rotation.set(-Math.atan2(dy, flat), Math.atan2(dx, dz), 0);
+    });
+  }
+}

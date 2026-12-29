@@ -1,0 +1,652 @@
+/**
+ * The land round the camera, one map tile (about 500 m) at a time: terrain under the aerial photo, the track on it,
+ * the platforms and the buildings beside it. Tiles are built as they come near and thrown away again.
+ */
+import * as THREE from './engine';
+import { mergeGeometries } from './engine';
+import type { Area } from './area';
+import { noEdits, roadRaise, toLocal, type Edits, type RoadEdit } from './edits';
+import type { Edge, Track } from './track';
+import { canvasTexture, type Materials } from './textures';
+import { lineColor } from './train';
+
+const NEAR = 700, FAR = 2200; // metres: sharp photo and buildings within NEAR (buildings a bit beyond), ground out to FAR
+const GRID = 48; // terrain squares along a tile
+const PHOTO = 'https://cyberjapandata.gsi.go.jp/xyz/seamlessphoto';
+const GAUGE = 1.067;
+
+interface Sample { e: Edge; k: number }
+interface Tile {
+  tx: number;
+  ty: number;
+  group: THREE.Group;
+  disposables: { dispose(): void }[];
+  sharp: boolean;
+  city: THREE.Group | null;
+  dead: boolean;
+}
+
+const photo = (url: string) =>
+  new Promise<HTMLImageElement | null>((done) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => done(img);
+    img.onerror = () => done(null); // out to sea there is no tile
+    img.src = url;
+  });
+
+/** Quads between two lines of points, u across and v along. */
+function ribbon(a: number[], b: number[], v: number[], keep?: (i: number) => boolean) {
+  const pos: number[] = [], uv: number[] = [];
+  for (let i = 0; i + 1 < v.length; i++) {
+    if (keep && !keep(i)) continue;
+    const p = i * 3, q = p + 3;
+    for (const [line, o] of [[a, p], [b, p], [b, q], [a, p], [b, q], [a, q]] as const) pos.push(line[o], line[o + 1], line[o + 2]);
+    uv.push(0, v[i], 1, v[i], 1, v[i + 1], 0, v[i], 1, v[i + 1], 0, v[i + 1]);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  g.computeVertexNormals();
+  return g;
+}
+
+export class Scenery {
+  readonly group = new THREE.Group();
+  private tiles = new Map<string, Tile>();
+  private samples = new Map<string, Sample[]>(); // track samples by tile, and a 20 m grid for the neighbourhood
+  private near = new Map<string, Sample[]>();
+  private sincePlan = 1e9;
+  private queue: (() => void)[] = [];
+  buildings = 0;
+  private signs = new Map<string, THREE.Material>(); // one picture for each station and line colour
+
+  private removed: [number, number][];
+  private roadEdits: { x: number; z: number; e: RoadEdit }[];
+  private halts: { x: number; z: number }[]; // where trains call
+
+  constructor(private area: Area, private track: Track, private mat: Materials, edits: Edits = noEdits()) {
+    this.removed = edits.removed.map((p) => toLocal(area, p));
+    this.roadEdits = edits.road.map((e) => {
+      const [x, z] = toLocal(area, e.at);
+      return { x, z, e };
+    });
+    this.halts = track.edges.flatMap((e) => e.stops.map((q) => track.point(e, q.s, { x: 0, y: 0, z: 0 })));
+    for (const e of track.edges)
+      for (let k = 0; k < e.x.length; k++) {
+        const [tx, ty] = area.tileAt(e.x[k], e.z[k]);
+        this.push(this.samples, `${tx}_${ty}`, { e, k });
+        this.push(this.near, `${Math.floor(e.x[k] / 20)},${Math.floor(e.z[k] / 20)}`, { e, k });
+      }
+  }
+
+  private push(map: Map<string, Sample[]>, key: string, v: Sample) {
+    const list = map.get(key);
+    if (list) list.push(v);
+    else map.set(key, [v]);
+  }
+
+  /** Track samples within `r` metres of (x, z). */
+  private around(x: number, z: number, r: number, each: (s: Sample, d: number) => void) {
+    for (let i = Math.floor((x - r) / 20); i <= Math.floor((x + r) / 20); i++)
+      for (let j = Math.floor((z - r) / 20); j <= Math.floor((z + r) / 20); j++)
+        for (const s of this.near.get(`${i},${j}`) ?? []) {
+          const d = Math.hypot(s.e.x[s.k] - x, s.e.z[s.k] - z);
+          if (d <= r) each(s, d);
+        }
+  }
+
+  /** The ground as drawn: cut down wherever it would cover track that is not in a tunnel. */
+  ground(x: number, z: number) {
+    let h = this.area.height(x, z);
+    this.around(x, z, 16, ({ e, k }, d) => {
+      const bed = e.y[k] - (e.street ? 0.12 : 0.6);
+      if (this.area.height(e.x[k], e.z[k]) - bed > 7) return; // deep enough to stay covered
+      h = Math.min(h, bed + Math.max(0, d - 11) * 0.8);
+    });
+    return h;
+  }
+
+  /** How far off the nearest other track at the same height is on one side (1 or -1 along the normal), or 0 for none. */
+  private beside(e: Edge, k: number, [nx, nz]: number[], side: number) {
+    let near = 0;
+    this.around(e.x[k], e.z[k], 7.5, (o) => {
+      if (o.e === e || Math.abs(o.e.y[o.k] - e.y[k]) > 1.2) return;
+      const dx = o.e.x[o.k] - e.x[k], dz = o.e.z[o.k] - e.z[k], across = (dx * nx + dz * nz) * side;
+      if (across > 0.3 && across < 7 && Math.abs(dz * nx - dx * nz) <= 2.6 && (!near || across < near)) near = across;
+    });
+    return near;
+  }
+
+  /**
+   * The side (1 or -1, as the normal of the track) a platform stands at sample k, or 0: left for preference, as
+   * trains here keep left, and never where another track is in the way.
+   */
+  private platformSide(e: Edge, k: number) {
+    if (k + 1 >= e.x.length || !e.stops.some((q) => Math.abs(e.s[k] - q.s) <= (e.tram ? 12 : 100))) return 0;
+    const dx = e.x[k + 1] - e.x[k], dz = e.z[k + 1] - e.z[k], d = Math.hypot(dx, dz) || 1, off = e.tram ? 2.3 : 3.2;
+    for (const s of [1, -1]) {
+      let free = true;
+      this.around(e.x[k] + dx / 2 + (dz / d) * s * off, e.z[k] + dz / 2 - (dx / d) * s * off, e.tram ? 2 : 2.9, (o) => {
+        if (o.e !== e && Math.abs(o.e.y[o.k] - e.y[k]) < 3) free = false;
+      });
+      if (free) return s;
+    }
+    return 0;
+  }
+
+  /** Whether a wall on one side would stand where trains on another track run: one joining or parting at another height. */
+  private inTheWay(e: Edge, k: number, [nx, nz]: number[], side: number) {
+    let hit = false;
+    this.around(e.x[k], e.z[k], 5, (o) => {
+      const dy = o.e.y[o.k] - e.y[k];
+      if (o.e === e || dy < -5 || dy > 0.6) return;
+      const dx = o.e.x[o.k] - e.x[k], dz = o.e.z[o.k] - e.z[k], across = (dx * nx + dz * nz) * side;
+      if (across > 0.5 && across < 4.1 && Math.abs(dz * nx - dx * nz) <= 2.6) hit = true;
+    });
+    return hit;
+  }
+
+  /** Whether a pier at a sample would stand on a track running underneath. */
+  private overTrack(e: Edge, k: number) {
+    let hit = false;
+    const x = e.x[k], z = e.z[k];
+    this.around(x, z, 8, ({ e: o, k: j }) => {
+      if (o === e || j + 1 >= o.x.length || o.y[j] > e.y[k] - 1.5) return;
+      // how near the piece of track from this sample to the next comes
+      const ax = o.x[j], az = o.z[j], bx = o.x[j + 1] - ax, bz = o.z[j + 1] - az;
+      const t = Math.max(0, Math.min(1, ((x - ax) * bx + (z - az) * bz) / (bx * bx + bz * bz || 1)));
+      if (Math.hypot(ax + bx * t - x, az + bz * t - z) < 2.8) hit = true;
+    });
+    return hit;
+  }
+
+  update(dt: number, camera: THREE.Vector3) {
+    this.sincePlan += dt;
+    // one piece of building work a frame, so that nothing stutters
+    this.queue.shift()?.();
+    if (this.sincePlan < 0.5) return;
+    this.sincePlan = 0;
+    const [cx, cy] = this.area.tileAt(camera.x, camera.z), want = new Map<string, { tx: number; ty: number; d: number }>();
+    for (let i = -6; i <= 6; i++)
+      for (let j = -6; j <= 6; j++) {
+        const b = this.area.tileBounds(cx + i, cy + j);
+        const d = Math.hypot(Math.max(b.x0 - camera.x, 0, camera.x - b.x1), Math.max(b.z0 - camera.z, 0, camera.z - b.z1));
+        if (d < FAR && Math.abs(b.x0) < this.area.half && Math.abs(b.z0) < this.area.half) want.set(`${cx + i}_${cy + j}`, { tx: cx + i, ty: cy + j, d });
+      }
+    for (const [key, t] of this.tiles) if (!want.has(key)) this.drop(key, t);
+    for (const [key, { tx, ty, d }] of [...want].sort((a, b) => a[1].d - b[1].d)) {
+      let t = this.tiles.get(key);
+      if (!t) {
+        t = { tx, ty, group: new THREE.Group(), disposables: [], sharp: false, city: null, dead: false };
+        this.tiles.set(key, t);
+        this.group.add(t.group);
+        const made = t;
+        this.queue.push(() => !made.dead && this.land(made));
+      }
+      if (d < NEAR && !t.sharp) {
+        t.sharp = true;
+        const made = t;
+        this.queue.push(() => !made.dead && this.city(made));
+      }
+    }
+  }
+
+  private drop(key: string, t: Tile) {
+    t.dead = true;
+    this.group.remove(t.group);
+    for (const d of t.disposables) d.dispose();
+    this.tiles.delete(key);
+  }
+
+  private mesh(t: Tile, g: THREE.BufferGeometry, m: THREE.Material, to: THREE.Object3D = t.group, shadow = false) {
+    const mesh = new THREE.Mesh(g, m);
+    mesh.receiveShadow = true;
+    mesh.castShadow = shadow;
+    to.add(mesh);
+    t.disposables.push(g);
+    return mesh;
+  }
+
+  /**
+   * The terrain's squares are much wider than a tunnel mouth: between ground dug down to the track and ground left
+   * above it they make a slope through the space the train needs. Those triangles are cut into small ones, and the
+   * small ones in the way are left out.
+   */
+  private opened(pos: Float32Array, uv: Float32Array, idx: Uint32Array) {
+    const P = Array.from(pos), U = Array.from(uv), I: number[] = [];
+    const CUT = 8;
+    for (let t = 0; t < idx.length; t += 3) {
+      const [a, b, c] = [idx[t], idx[t + 1], idx[t + 2]];
+      const mix = (from: Float32Array, size: number, u: number, v: number) =>
+        Array.from({ length: size }, (_v, m) => from[a * size + m] * (1 - u - v) + from[b * size + m] * u + from[c * size + m] * v);
+      const mid = mix(pos, 3, 1 / 3, 1 / 3);
+      // the track near this triangle
+      const near: Sample[] = [];
+      this.around(mid[0], mid[2], 16, (o) => near.push(o));
+      const low = Math.min(pos[a * 3 + 1], pos[b * 3 + 1], pos[c * 3 + 1]), high = Math.max(pos[a * 3 + 1], pos[b * 3 + 1], pos[c * 3 + 1]);
+      const at = near.filter(({ e, k }) => high > e.y[k] - 0.5 && low < e.y[k] + 5.5);
+      const blocks = (x: number, y: number, z: number) => at.some(({ e, k }) => {
+        if (k + 1 >= e.x.length) return false;
+        const ax = e.x[k], az = e.z[k], bx = e.x[k + 1] - ax, bz = e.z[k + 1] - az;
+        const f = Math.max(0, Math.min(1, ((x - ax) * bx + (z - az) * bz) / (bx * bx + bz * bz || 1)));
+        const rail = e.y[k] + (e.y[k + 1] - e.y[k]) * f;
+        return y > rail - 0.05 && y < rail + 5.2 && Math.hypot(ax + bx * f - x, az + bz * f - z) < 2.5;
+      });
+      const small: number[][][] = [];
+      let hit = false;
+      if (at.length)
+        for (let i = 0; i < CUT; i++)
+          for (let j = 0; i + j < CUT; j++) {
+            const corners = [[[i, j], [i + 1, j], [i, j + 1]], ...(i + j < CUT - 1 ? [[[i + 1, j], [i + 1, j + 1], [i, j + 1]]] : [])];
+            for (const tri of corners) {
+              const uvs = tri.map(([u, v]) => [u / CUT, v / CUT]);
+              const [x, y, z] = mix(pos, 3, (uvs[0][0] + uvs[1][0] + uvs[2][0]) / 3, (uvs[0][1] + uvs[1][1] + uvs[2][1]) / 3);
+              if (blocks(x, y, z)) hit = true;
+              else small.push(uvs);
+            }
+          }
+      if (!hit) {
+        I.push(a, b, c);
+        continue;
+      }
+      for (const tri of small)
+        for (const [u, v] of tri) {
+          I.push(P.length / 3);
+          P.push(...mix(pos, 3, u, v));
+          U.push(...mix(uv, 2, u, v));
+        }
+    }
+    return { pos: new Float32Array(P), uv: new Float32Array(U), idx: new Uint32Array(I) };
+  }
+
+  /** Terrain and track. */
+  private land(t: Tile) {
+    const b = this.area.tileBounds(t.tx, t.ty), n = GRID + 1;
+    const pos = new Float32Array(n * n * 3), uv = new Float32Array(n * n * 2), idx = new Uint32Array(GRID * GRID * 6);
+    for (let j = 0; j < n; j++)
+      for (let i = 0; i < n; i++) {
+        const x = b.x0 + ((b.x1 - b.x0) * i) / GRID, z = b.z0 + ((b.z1 - b.z0) * j) / GRID, o = j * n + i;
+        pos.set([x, this.ground(x, z), z], o * 3);
+        uv.set([i / GRID, 1 - j / GRID], o * 2);
+      }
+    for (let j = 0, k = 0; j < GRID; j++)
+      for (let i = 0; i < GRID; i++) {
+        const a = j * n + i, c = a + n;
+        idx.set([a, c, a + 1, a + 1, c, c + 1], k);
+        k += 6;
+      }
+    const open = this.opened(pos, uv, idx);
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(open.pos, 3));
+    g.setAttribute('uv', new THREE.BufferAttribute(open.uv, 2));
+    g.setIndex(new THREE.BufferAttribute(open.idx, 1));
+    g.computeVertexNormals();
+    const material = new THREE.MeshStandardMaterial({ color: 0x8a8f80, roughness: 1 });
+    this.mesh(t, g, material);
+    t.disposables.push(material);
+    this.drape(t, material, false);
+    this.rails(t);
+  }
+
+  /** Put the aerial photo on a tile: its own picture from afar, sixteen sharper ones pieced together close by. */
+  private async drape(t: Tile, material: THREE.MeshStandardMaterial, sharp: boolean) {
+    const zoom = sharp ? 18 : 16, n = 2 ** (zoom - 16);
+    const pictures = await Promise.all(Array.from({ length: n * n }, (_v, k) => photo(`${PHOTO}/${zoom}/${t.tx * n + (k % n)}/${t.ty * n + Math.floor(k / n)}.jpg`)));
+    if (t.dead || pictures.every((p) => !p)) return;
+    const c = document.createElement('canvas');
+    c.width = c.height = 256 * n;
+    const g = c.getContext('2d')!;
+    g.fillStyle = '#5c7385';
+    g.fillRect(0, 0, c.width, c.height);
+    pictures.forEach((p, k) => p && g.drawImage(p, (k % n) * 256, Math.floor(k / n) * 256));
+    const map = new THREE.CanvasTexture(c);
+    map.colorSpace = THREE.SRGBColorSpace;
+    map.anisotropy = 16;
+    t.disposables.push(map);
+    // the material is made anew: the renderer keeps what it first saw of one
+    const fresh = new THREE.MeshStandardMaterial({ map, roughness: 1 });
+    t.disposables.push(fresh);
+    (t.group.children[0] as THREE.Mesh).material = fresh;
+  }
+
+  private rails(t: Tile) {
+    // runs of consecutive samples of each edge that fall on this tile, joined to the sample after
+    const runs = new Map<Edge, number[]>();
+    for (const { e, k } of this.samples.get(`${t.tx}_${t.ty}`) ?? []) (runs.get(e) ?? runs.set(e, []).get(e)!).push(k);
+    const bed: THREE.BufferGeometry[] = [], steel: THREE.BufferGeometry[] = [], deck: THREE.BufferGeometry[] = [], lining: THREE.BufferGeometry[] = [];
+    const tunnelWall: THREE.BufferGeometry[] = [], tunnelRoof: THREE.BufferGeometry[] = [], tunnelFloor: THREE.BufferGeometry[] = [];
+    const darkWall: THREE.BufferGeometry[] = [], darkRoof: THREE.BufferGeometry[] = [], darkFloor: THREE.BufferGeometry[] = [], darkBed: THREE.BufferGeometry[] = [];
+    for (const [e, ks] of runs) {
+      for (let from = 0; from < ks.length; ) {
+        let to = from;
+        while (to + 1 < ks.length && ks[to + 1] === ks[to] + 1) to++;
+        const first = ks[from], last = Math.min(e.x.length - 1, ks[to] + 1);
+        from = to + 1;
+        if (last <= first) continue;
+        const ids = Array.from({ length: last - first + 1 }, (_v, i) => first + i);
+        const normal = ids.map((k) => {
+          const a = Math.max(0, k - 1), c = Math.min(e.x.length - 1, k + 1), d = Math.hypot(e.x[c] - e.x[a], e.z[c] - e.z[a]) || 1;
+          return [(e.z[c] - e.z[a]) / d, -(e.x[c] - e.x[a]) / d];
+        });
+        const side = (off: number, dy: number) => ids.flatMap((k, i) => [e.x[k] + normal[i][0] * off, e.y[k] + dy, e.z[k] + normal[i][1] * off]);
+        const v = ids.map((k) => e.s[k] / 2.4);
+        const clear = ids.map((k) => e.y[k] - this.area.height(e.x[k], e.z[k]));
+        const under = (i: number) => clear[i] < -6 && clear[i + 1] < -6;
+        // in a tunnel and away from any station: the light is low there
+        const far = ids.map((k) => this.halts.every((h) => Math.hypot(h.x - e.x[k], h.z - e.z[k]) > 160));
+        const lit = (i: number) => under(i) && !far[i], dark = (i: number) => under(i) && far[i];
+        if (!e.street) {
+          bed.push(ribbon(side(1.7, -0.3), side(-1.7, -0.3), v, (i) => !dark(i)));
+          darkBed.push(ribbon(side(1.7, -0.3), side(-1.7, -0.3), v, dark));
+        }
+        for (const s of [-1, 1]) {
+          const c = (s * GAUGE) / 2;
+          steel.push(ribbon(side(c + 0.035, 0), side(c - 0.035, 0), v), ribbon(side(c + 0.035, 0), side(c + 0.06, -0.16), v), ribbon(side(c - 0.035, 0), side(c - 0.06, -0.16), v));
+        }
+        const raised = (i: number) => clear[i] > 1.6 || clear[i + 1] > 1.6;
+        if (ids.some((_k, i) => clear[i] > 1.6)) {
+          // tracks side by side share one deck: it is widened to meet the neighbour's, and walled only on the outside
+          const next = [1, -1].map((s) => ids.map((k, i) => this.beside(e, k, normal[i], s)));
+          const edgeOf = (j: number, s: number, dy: number) => ids.flatMap((k, i) => {
+            const off = s * Math.max(2.3, next[j][i] / 2 + 0.05);
+            return [e.x[k] + normal[i][0] * off, e.y[k] + dy, e.z[k] + normal[i][1] * off];
+          });
+          for (const dy of [-0.4, -1.6]) deck.push(ribbon(edgeOf(0, 1, dy), edgeOf(1, -1, dy), v, raised));
+          [1, -1].forEach((s, j) => deck.push(ribbon(side(s * 2.3, 0.3), side(s * 2.3, -1.6), v, (i) => raised(i) && !(next[j][i] && next[j][i + 1]) && !this.inTheWay(e, ids[i], normal[i], s) && !this.inTheWay(e, ids[i + 1], normal[i + 1], s))));
+          ids.forEach((k, i) => {
+            if (k % 5 !== 0 || clear[i] <= 2.4 || this.overTrack(e, k)) return;
+            const h = clear[i] - 1.4, pier = new THREE.BoxGeometry(1.4, h, 3).toNonIndexed();
+            pier.rotateY(Math.atan2(normal[i][0], normal[i][1]) + Math.PI / 2);
+            pier.translate(e.x[k], e.y[k] - 1.6 - h / 2 + 0.2, e.z[k]);
+            deck.push(pier);
+          });
+        }
+        if (ids.some((_k, i) => clear[i] < -6)) {
+          const along = ids.map((k) => e.s[k] / 12);
+          tunnelRoof.push(ribbon(side(2.6, 4.9), side(-2.6, 4.9), along, lit));
+          tunnelFloor.push(ribbon(side(2.6, -0.42), side(-2.6, -0.42), along, lit));
+          darkRoof.push(ribbon(side(2.6, 4.9), side(-2.6, 4.9), along, dark));
+          darkFloor.push(ribbon(side(2.6, -0.42), side(-2.6, -0.42), along, dark));
+          for (const s of [-1, 1]) {
+            const wall = (i: number) => under(i) && !this.inTheWay(e, ids[i], normal[i], s);
+            tunnelWall.push(ribbon(side(s * 2.6, -0.42), side(s * 2.6, 4.9), along, (i) => wall(i) && !far[i]));
+            darkWall.push(ribbon(side(s * 2.6, -0.42), side(s * 2.6, 4.9), along, (i) => wall(i) && far[i]));
+          }
+        }
+        // the face round each mouth, which hides the ragged edge of the opened ground
+        const covered = (k: number) => k >= 0 && k + 1 < e.x.length &&
+          e.y[k] - this.area.height(e.x[k], e.z[k]) < -6 && e.y[k + 1] - this.area.height(e.x[k + 1], e.z[k + 1]) < -6;
+        ids.forEach((k, i) => {
+          if (i + 1 >= ids.length || k === 0 || covered(k) === covered(k - 1)) return;
+          const quad = (x0: number, x1: number, y0: number, y1: number) => {
+            const at = (off: number, dy: number) => [e.x[k] + normal[i][0] * off, e.y[k] + dy, e.z[k] + normal[i][1] * off];
+            lining.push(ribbon([...at(x0, y0), ...at(x0, y1)], [...at(x1, y0), ...at(x1, y1)], [0, 1]));
+          };
+          quad(-2.6, 2.6, 4.9, 7.2);
+          for (const s of [-1, 1]) if (!this.inTheWay(e, k, normal[i], s) && !this.beside(e, k, normal[i], s)) quad(s * 2.6, s * 6, -0.4, 7.2);
+        });
+      }
+    }
+    for (const [parts, m, shadow] of [[bed, this.mat.bed, false], [steel, this.mat.steel, false], [deck, this.mat.deck, true], [lining, this.mat.lining, false], [tunnelWall, this.mat.tunnelWall, false], [tunnelRoof, this.mat.tunnelRoof, false], [tunnelFloor, this.mat.tunnelFloor, false], [darkWall, this.mat.darkWall, false], [darkRoof, this.mat.darkRoof, false], [darkFloor, this.mat.darkFloor, false], [darkBed, this.mat.darkBed, false]] as const) {
+      const drawn = parts.filter((g) => g.getAttribute('position')!.count);
+      if (!drawn.length) continue;
+      this.mesh(t, mergeGeometries(drawn), m, t.group, shadow);
+      for (const g of parts) g.dispose();
+    }
+  }
+
+  /** Close by: the sharp photo, platforms and buildings. */
+  private async city(t: Tile) {
+    const terrain = t.group.children[0] as THREE.Mesh;
+    if (terrain) this.drape(t, terrain.material as THREE.MeshStandardMaterial, true);
+    this.platforms(t);
+    const ways: number[][] = await this.area.tile('roads', t.tx, t.ty);
+    if (!t.dead && Array.isArray(ways)) this.queue.push(() => !t.dead && this.roads(t, ways));
+    const list: number[][] = await this.area.tile('buildings', t.tx, t.ty);
+    if (!t.dead && Array.isArray(list)) this.queue.push(() => !t.dead && this.houses(t, list));
+  }
+
+  /** The ground as its mesh draws it, but not dug out for the track: a road carries on over a cutting. */
+  private surface(x: number, z: number) {
+    const [tx, ty] = this.area.tileAt(x, z), b = this.area.tileBounds(tx, ty);
+    const u = ((x - b.x0) / (b.x1 - b.x0)) * GRID, v = ((z - b.z0) / (b.z1 - b.z0)) * GRID;
+    const i = Math.min(GRID - 1, Math.floor(u)), j = Math.min(GRID - 1, Math.floor(v)), fu = u - i, fv = v - j;
+    const at = (a: number, c: number) => this.area.height(b.x0 + ((b.x1 - b.x0) * a) / GRID, b.z0 + ((b.z1 - b.z0) * c) / GRID);
+    return fu + fv <= 1
+      ? at(i, j) * (1 - fu - fv) + at(i + 1, j) * fu + at(i, j + 1) * fv
+      : at(i + 1, j + 1) * (fu + fv - 1) + at(i, j + 1) * (1 - fu) + at(i + 1, j) * (1 - fv);
+  }
+
+  private roads(t: Tile, list: number[][]) {
+    const pos: number[] = [], uv: number[] = [];
+    // the raised stretches get sides and an underside: kept here until every road of the tile is known
+    const spans: { road: number; a: number[][]; b: number[][]; half: number; va: number; vb: number }[] = [];
+    const lines: { road: number; a: number[]; b: number[]; half: number }[] = [];
+    for (const [road, [w, rank, ...p]] of list.entries()) {
+      const n = p.length / 3, half = w / 20;
+      let along = 0;
+      // how far each place along is raised, as the map has it or as set by hand
+      const ups = Array.from({ length: n }, (_v, i) => {
+        const a = Math.max(0, i - 1) * 3, c = Math.min(n - 1, i + 1) * 3;
+        return roadRaise(this.roadEdits, p[i * 3] / 10, p[i * 3 + 1] / 10, (p[c] - p[a]) / 10, (p[c + 1] - p[a + 1]) / 10, p[i * 3 + 2] / 10);
+      });
+      // three points across at each place along: the two sides and the middle
+      const across = Array.from({ length: n }, (_v, i) => {
+        const a = Math.max(0, i - 1) * 3, c = Math.min(n - 1, i + 1) * 3;
+        const dx = p[c] - p[a], dz = p[c + 1] - p[a + 1], d = Math.hypot(dx, dz) || 1;
+        if (i) along += Math.hypot(p[i * 3] - p[i * 3 - 3], p[i * 3 + 1] - p[i * 3 - 2]) / 10;
+        return {
+          v: along / 8,
+          points: [-1, 0, 1].map((s) => {
+            const x = p[i * 3] / 10 + (dz / d) * s * half, z = p[i * 3 + 1] / 10 - (dx / d) * s * half;
+            // the wider road lies on top where two meet, so that they do not flicker
+            return [x, this.surface(x, z) + 0.12 + rank * 0.015 + ups[i], z];
+          }),
+        };
+      });
+      for (let i = 0; i + 1 < n; i++) {
+        lines.push({ road, a: across[i].points[1], b: across[i + 1].points[1], half });
+        if (ups[i] > 0.8 || ups[i + 1] > 0.8) spans.push({ road, a: across[i].points, b: across[i + 1].points, half, va: across[i].v, vb: across[i + 1].v });
+        for (const s of [0, 1]) {
+          const a = across[i], b = across[i + 1];
+          const corners: [number[], number, number][] = [[a.points[s], s / 2, a.v], [a.points[s + 1], (s + 1) / 2, a.v], [b.points[s + 1], (s + 1) / 2, b.v], [b.points[s], s / 2, b.v]];
+          for (const k of [0, 1, 2, 0, 2, 3]) pos.push(...corners[k][0]), uv.push(corners[k][1], corners[k][2]);
+        }
+      }
+    }
+    this.decks(t, spans, lines);
+    if (!pos.length) return;
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    g.computeVertexNormals();
+    this.mesh(t, g, this.mat.road);
+  }
+
+  /** Sides standing a metre above the road and a metre below it, and a floor under it. */
+  private decks(t: Tile, spans: { road: number; a: number[][]; b: number[][]; half: number; va: number; vb: number }[], lines: { road: number; a: number[]; b: number[]; half: number }[]) {
+    const pos: number[] = [], uv: number[] = [];
+    const quad = (p: number[], q: number[], p0: number, p1: number, q0: number, q1: number, va: number, vb: number) => {
+      const c = [[p[0], p[1] + p0, p[2], 0, va], [p[0], p[1] + p1, p[2], 1, va], [q[0], q[1] + q1, q[2], 1, vb], [q[0], q[1] + q0, q[2], 0, vb]];
+      for (const k of [0, 1, 2, 0, 2, 3]) pos.push(c[k][0], c[k][1], c[k][2]), uv.push(c[k][3], c[k][4]);
+    };
+    for (const { road, a, b, half, va, vb } of spans) {
+      for (const s of [0, 2]) {
+        // no side where it would stand across another road that joins or leaves here
+        const x = (a[s][0] + b[s][0]) / 2, y = (a[s][1] + b[s][1]) / 2, z = (a[s][2] + b[s][2]) / 2;
+        const open = lines.some((o) => {
+          if (o.road === road) return false;
+          const bx = o.b[0] - o.a[0], bz = o.b[2] - o.a[2];
+          const f = Math.max(0, Math.min(1, ((x - o.a[0]) * bx + (z - o.a[2]) * bz) / (bx * bx + bz * bz || 1)));
+          return Math.abs(o.a[1] + (o.b[1] - o.a[1]) * f - y) < 1.5 && Math.hypot(o.a[0] + bx * f - x, o.a[2] + bz * f - z) < o.half - 0.3;
+        });
+        quad(a[s], b[s], -1, open ? 0 : 1, -1, open ? 0 : 1, va, vb);
+      }
+      // the floor, from one side to the other
+      const c = [[a[0], 0, va], [a[2], 1, va], [b[2], 1, vb], [b[0], 0, vb]] as const;
+      for (const k of [0, 1, 2, 0, 2, 3]) pos.push(c[k][0][0], c[k][0][1] - 1, c[k][0][2]), uv.push(c[k][1] * half / 2, c[k][2]);
+    }
+    if (!pos.length) return;
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    g.computeVertexNormals();
+    this.mesh(t, g, this.mat.deck, t.group, true);
+  }
+
+  private platforms(t: Tile) {
+    const slabs: THREE.BufferGeometry[] = [], lines: THREE.BufferGeometry[] = [];
+    const roofed: THREE.BufferGeometry[] = [], lamps: THREE.BufferGeometry[] = [];
+    const roofs: THREE.BufferGeometry[] = [], posts: THREE.BufferGeometry[] = [], boards = new Map<THREE.Material, THREE.BufferGeometry[]>();
+    for (const { e, k } of this.samples.get(`${t.tx}_${t.ty}`) ?? [])
+      for (const stop of e.stops) {
+        if (Math.abs(e.s[k] - stop.s) > (e.tram ? 12 : 100) || k + 1 >= e.x.length) continue;
+        const dx = e.x[k + 1] - e.x[k], dz = e.z[k + 1] - e.z[k], d = Math.hypot(dx, dz) || 1;
+        const s = this.platformSide(e, k);
+        if (s) {
+          const off = e.tram ? 2.3 : 3.2, nx = (dz / d) * s, nz = (-dx / d) * s, x = e.x[k] + dx / 2 + nx * off, z = e.z[k] + dz / 2 + nz * off;
+          if (e.tram) {
+            slabs.push(new THREE.BoxGeometry(1.6, 0.5, d + 0.15).toNonIndexed().rotateY(Math.atan2(dx, dz)).translate(x, e.y[k] + 0.15, z));
+            if (Math.abs(e.s[k] - stop.s) < 3) {
+              const m = this.sign(stop.name, lineColor(e.name));
+              const list = boards.get(m) ?? boards.set(m, []).get(m)!;
+              for (const face of [1, -1])
+                list.push(new THREE.PlaneGeometry(2.4, 0.75).toNonIndexed().rotateY(Math.atan2(-nx * face, -nz * face))
+                  .translate(x + nx * (0.5 - 0.02 * face), e.y[k] + 2.4, z + nz * (0.5 - 0.02 * face)));
+              posts.push(new THREE.BoxGeometry(0.1, 2.2, 0.1).toNonIndexed().translate(x + nx * 0.5, e.y[k] + 1.2, z + nz * 0.5));
+            }
+            continue;
+          }
+          const slab = new THREE.BoxGeometry(2.8, 1.1, d + 0.15).toNonIndexed();
+          const line = new THREE.BoxGeometry(0.2, 0.04, d + 0.15).toNonIndexed();
+          line.translate(-s * 1.05, 0.57, 0);
+          for (const g of [slab, line]) {
+            g.rotateY(Math.atan2(dx, dz));
+            g.translate(x, e.y[k] + 0.55, z);
+          }
+          (Math.abs(e.s[k] - stop.s) < 60 ? roofed : slabs).push(slab);
+          lines.push(line);
+          // a roof over the middle of the platform, on posts, with the station's name hung under it
+          if (Math.abs(e.s[k] - stop.s) < 60) {
+            const roof = new THREE.BoxGeometry(3.2, 0.18, d + 0.15).toNonIndexed();
+            roof.rotateY(Math.atan2(dx, dz));
+            roof.translate(x + nx * 0.1, e.y[k] + 4.7, z + nz * 0.1);
+            roofs.push(roof);
+            // two rows of lamps under the roof, with a gap between one lamp and the next
+            for (const across of [-0.8, 0.8])
+              lamps.push(new THREE.BoxGeometry(0.22, 0.07, d * 0.65).toNonIndexed().rotateY(Math.atan2(dx, dz)).translate(x + nx * (0.1 + across), e.y[k] + 4.58, z + nz * (0.1 + across)));
+            if (k % 2 === 0) posts.push(new THREE.BoxGeometry(0.18, 3.6, 0.18).toNonIndexed().translate(x + nx * 0.9, e.y[k] + 2.9, z + nz * 0.9));
+          }
+          if (k % 6 === 0) {
+            const m = this.sign(stop.name, lineColor(e.name));
+            const list = boards.get(m) ?? boards.set(m, []).get(m)!;
+            // in a tunnel the wall stands between the track and the platform: the name hangs on it, on the track's side
+            const inside = [k, k + 1].every((i) => e.y[i] - this.area.height(e.x[i], e.z[i]) < -6);
+            const out = inside ? 2.55 - off : 0.5;
+            // two faces back to back, so that the name reads the right way round from both sides
+            for (const face of inside ? [1] : [1, -1]) {
+              const board = new THREE.PlaneGeometry(3.2, 1).toNonIndexed();
+              board.rotateY(Math.atan2(-nx * face, -nz * face));
+              board.translate(x + nx * (out - 0.02 * face), e.y[k] + 3.2, z + nz * (out - 0.02 * face));
+              list.push(board);
+            }
+            for (const along of inside ? [] : [-1.4, 1.4])
+              posts.push(new THREE.BoxGeometry(0.08, 2.6, 0.08).toNonIndexed().translate(x + nx * 0.5 + (dx / d) * along, e.y[k] + 2.4, z + nz * 0.5 + (dz / d) * along));
+          }
+        }
+      }
+    if (!slabs.length && !roofed.length) return;
+    if (slabs.length) this.mesh(t, mergeGeometries(slabs), this.mat.platform);
+    if (roofed.length) this.mesh(t, mergeGeometries(roofed), this.mat.litPlatform);
+    if (lamps.length) this.mesh(t, mergeGeometries(lamps), this.mat.lamp);
+    if (lines.length) this.mesh(t, mergeGeometries(lines), this.mat.edgeLine);
+    if (roofs.length) this.mesh(t, mergeGeometries(roofs), this.mat.canopy, t.group, true);
+    if (posts.length) this.mesh(t, mergeGeometries(posts), this.mat.lining);
+    for (const [m, parts] of boards) this.mesh(t, mergeGeometries(parts), m);
+    for (const g of [...slabs, ...roofed, ...lamps, ...lines, ...roofs, ...posts, ...[...boards.values()].flat()]) g.dispose();
+  }
+
+  private sign(name: string, color: number) {
+    const key = `${name}|${color}`;
+    let m = this.signs.get(key);
+    if (!m) {
+      const map = canvasTexture(512, 160, (g) => {
+        g.fillStyle = '#f7f7f2';
+        g.fillRect(0, 0, 512, 160);
+        g.fillStyle = `#${color.toString(16).padStart(6, '0')}`;
+        g.fillRect(0, 126, 512, 34);
+        g.fillStyle = '#1b1d20';
+        g.font = "bold 84px 'Yu Gothic UI', Meiryo, sans-serif";
+        g.textAlign = 'center';
+        g.textBaseline = 'middle';
+        g.fillText(name, 256, 66, 490);
+      }, false);
+      this.signs.set(key, (m = new THREE.MeshBasicMaterial({ map, color: 0xd8d8d8 })));
+    }
+    return m;
+  }
+
+  private houses(t: Tile, list: number[][]) {
+    const wall = { pos: [] as number[], nrm: [] as number[], uv: [] as number[], col: [] as number[] };
+    const roof = { pos: [] as number[], nrm: [] as number[], col: [] as number[] };
+    const TINTS = [0xe8e2d6, 0xd9cdb8, 0xcfd3d6, 0xbfc6cc, 0xe4d9cc, 0xc8b79f, 0xf0ece4, 0xbfd4e6, 0xb9a79a];
+    const color = new THREE.Color();
+    let made = 0;
+    for (const b of list) {
+      const p: number[] = [];
+      for (let i = 1; i < b.length; i++) p.push(b[i] / 10);
+      const n = p.length / 2;
+      let lo = Infinity, cx = 0, cz = 0;
+      for (let i = 0; i < n; i++) (cx += p[i * 2] / n), (cz += p[i * 2 + 1] / n), (lo = Math.min(lo, this.area.height(p[i * 2], p[i * 2 + 1])));
+      if (this.removed.some(([x, z]) => Math.hypot(x - cx, z - cz) < 1)) continue;
+      const base = lo - 0.5, top = lo + b[0] / 10;
+      // nothing may stand in the way of a train: station roofs and the like are left out
+      let blocks = false;
+      const clearOf = (x: number, z: number) =>
+        this.around(x, z, 3.4, ({ e, k }) => {
+          if (e.y[k] < top && e.y[k] + 4.5 > base) blocks = true;
+        });
+      for (let i = 0; i < n && !blocks; i++) {
+        const j = (i + 1) % n, len = Math.hypot(p[j * 2] - p[i * 2], p[j * 2 + 1] - p[i * 2 + 1]);
+        for (let q = 0; q < len; q += 3) clearOf(p[i * 2] + ((p[j * 2] - p[i * 2]) * q) / len, p[i * 2 + 1] + ((p[j * 2 + 1] - p[i * 2 + 1]) * q) / len);
+      }
+      clearOf(cx, cz);
+      if (blocks) continue;
+      made++;
+      color.setHex(TINTS[Math.abs(Math.round(cx * 7 + cz * 13)) % TINTS.length]);
+      const floors = Math.max(1, Math.round((top - base) / 3.2));
+      for (let i = 0; i < n; i++) {
+        const j = (i + 1) % n, ax = p[i * 2], az = p[i * 2 + 1], bx = p[j * 2], bz = p[j * 2 + 1], len = Math.hypot(bx - ax, bz - az);
+        if (len < 0.1) continue;
+        const nx = (bz - az) / len, nz = -(bx - ax) / len, u = Math.max(1, Math.round(len / 3.2)) / 8, v = floors / 8;
+        for (const [x, y, z, s, w] of [[bx, base, bz, 0, 0], [ax, base, az, u, 0], [ax, top, az, u, v], [bx, base, bz, 0, 0], [ax, top, az, u, v], [bx, top, bz, 0, v]]) {
+          wall.pos.push(x, y, z);
+          wall.nrm.push(nx, 0, nz);
+          wall.uv.push(s, w);
+          wall.col.push(color.r, color.g, color.b);
+        }
+      }
+      const outline: THREE.Vector2[] = [];
+      for (let i = 0; i < n; i++) outline.push(new THREE.Vector2(p[i * 2], p[i * 2 + 1]));
+      for (const f of THREE.ShapeUtils.triangulateShape(outline, []))
+        for (const i of [f[0], f[2], f[1]]) {
+          roof.pos.push(p[i * 2], top, p[i * 2 + 1]);
+          roof.nrm.push(0, 1, 0);
+          roof.col.push(color.r * 0.55, color.g * 0.55, color.b * 0.55);
+        }
+    }
+    if (!made) return;
+    const geometry = (d: { pos: number[]; nrm: number[]; uv?: number[]; col: number[] }) => {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(d.pos, 3));
+      g.setAttribute('normal', new THREE.Float32BufferAttribute(d.nrm, 3));
+      if (d.uv) g.setAttribute('uv', new THREE.Float32BufferAttribute(d.uv, 2));
+      g.setAttribute('color', new THREE.Float32BufferAttribute(d.col, 3));
+      return g;
+    };
+    this.mesh(t, geometry(wall), this.mat.facade, t.group, true);
+    this.mesh(t, geometry(roof), this.mat.roof);
+    this.buildings += made;
+  }
+}

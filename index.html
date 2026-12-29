@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Railway Map 地図</title>
+    <style>
+      html, body { margin: 0; height: 100%; overflow: hidden; background: #cfd6de; color: #fff; font: 14px/1.6 'Yu Gothic UI', Meiryo, sans-serif; }
+      canvas { display: block; width: 100%; height: 100%; cursor: pointer; touch-action: none; }
+      .box { position: fixed; background: rgba(12, 16, 24, 0.9); border-radius: 8px; padding: 10px 14px; }
+      button { font: inherit; background: #222a38; color: #fff; border: 1px solid #44506a; border-radius: 6px; padding: 2px 10px; }
+      button:disabled { opacity: 0.4; }
+      #resume { width: 100%; margin-bottom: 8px; }
+      #colors button { width: 22px; height: 22px; padding: 0; margin: 2px 4px 2px 0; border-radius: 50%; cursor: pointer; }
+      #colors button.on { border-color: #fff; box-shadow: 0 0 0 2px #fff; }
+      #panel { right: 12px; top: 12px; width: 280px; max-height: calc(100vh - 70px); overflow: auto; }
+      .key i { display: inline-block; width: 12px; height: 12px; margin-right: 6px; }
+      #pair { white-space: pre-wrap; }
+      .key i.dot { border-radius: 50%; width: 8px; height: 8px; }
+      #log { font-size: 12px; white-space: pre-wrap; margin: 8px 0 0; }
+      #log:empty { display: none; }
+      #busy { left: 50%; top: 14px; transform: translateX(-50%); display: flex; gap: 16px; align-items: center; padding: 14px 24px; background: #b45309; border: 2px solid #ffd58a; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.45); white-space: nowrap; }
+      #busy[hidden] { display: none; }
+      #busy b { display: block; font-size: 20px; }
+      #busy i { width: 30px; height: 30px; border-radius: 50%; border: 5px solid rgba(255, 255, 255, 0.35); border-top-color: #fff; animation: turn 0.9s linear infinite; }
+      @keyframes turn { to { transform: rotate(360deg); } }
+      #credit { position: fixed; right: 6px; bottom: 4px; color: #222; font-size: 11px; background: rgba(255, 255, 255, 0.7); padding: 0 6px; }
+    </style>
+  </head>
+  <body>
+    <canvas id="map"></canvas>
+    <div class="box" id="busy" role="status" hidden><i></i><div><b>ダウンロード中です…</b><span id="step"></span></div></div>
+    <div class="box" id="panel">
+      <button id="resume" hidden></button>
+      <div id="hint"></div>
+      <div id="pair"></div>
+      <div><button id="run" hidden>ここから走る</button> <button id="get" hidden>ダウンロード</button> <button id="lines" hidden>間の線路を取得</button> <button id="clear" hidden>選び直す</button></div>
+      <pre id="log"></pre>
+      <hr />
+      <div>電車の色</div>
+      <div id="colors"></div>
+      <hr />
+      <div class="key"><i class="dot" style="background:#0b8f4d;border:2px solid #fff"></i>ダウンロード済みの駅（周り 500m を含む）</div>
+      <div class="key"><i class="dot" style="background:#fff;border:2px solid #6b7aa0"></i>ダウンロードが必要な駅</div>
+      <div class="key"><i style="background:rgba(245,150,20,0.7)"></i>ダウンロード済み（2km のマス）</div>
+      <div class="key"><i style="background:rgba(64,110,235,0.6)"></i>線路と駅を表示できるマス</div>
+    </div>
+    <div id="credit">地理院タイル ・ © OpenStreetMap contributors</div>
+    <script type="module" src="/src/mapsPage.ts"></script>
+  </body>
+</html>

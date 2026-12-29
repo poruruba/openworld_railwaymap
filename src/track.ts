@@ -1,0 +1,390 @@
+/**
+ * The railway as a graph: every edge is sampled every few metres and given heights (with ramps no steeper than
+ * GRADE between the ground, the viaducts and the tunnels), and trains walk from edge to edge.
+ */
+import type { Area, Network } from './area';
+import { toLocal, type RailEdit } from './edits';
+import { round } from './round';
+
+export const STEP = 5;
+const GRADE = 0.033;
+const STOREY = 7; // a viaduct above the ground
+// The map's layers say what is above what, not how high: the crossings keep the order, so each further layer adds little.
+const HIGHER = 2.5;
+const CLEAR = 11.2; // the most a road or water underneath can ask for: one deck and the room over it
+const DEPTH = 9; // and of tunnel below it
+const APART = 6.5; // between the rails of two tracks crossing
+const LONG = 150; // a bridge this long (in one run) carries a viaduct; a shorter one only spans what it must
+const SHORT = 60; // a tunnel shorter than this is only something laid over the track
+// So is a longer one, up to this, if it is only one layer down and no other railway runs over it: a station
+// or a road built across the line, not a line that dives.
+const COVERED = 600;
+const [BRIDGE, TUNNEL, EMBANKMENT, CUTTING, IS_VIADUCT, TRAM, STREET] = [1, 2, 4, 8, 16, 32, 64];
+
+export interface Edge {
+  id: number;
+  a: number;
+  b: number;
+  level: number;
+  main: boolean;
+  tram: boolean;
+  /** Laid in the road: no ballast, rails level with the surface. */
+  street: boolean;
+  name: string;
+  /** x, y, z of each sample; y is the rail head. */
+  x: Float32Array;
+  y: Float32Array;
+  z: Float32Array;
+  /** Distance along to each sample. */
+  s: Float32Array;
+  length: number;
+  stops: { s: number; name: string }[];
+}
+
+/** A place on the track, facing one way: `s` metres from node a, moving towards b when dir is 1. */
+export interface Spot { edge: Edge; s: number; dir: 1 | -1 }
+export interface Point { x: number; y: number; z: number }
+
+export class Track {
+  readonly edges: Edge[] = [];
+  private at: number[][] = []; // edges at each node
+
+  constructor(net: Network, area: Area, edits: RailEdit[] = []) {
+    const lines = round(net.edges);
+    for (const [i, e] of net.edges.entries()) {
+      const p = lines[i], run = [0];
+      for (let k = 2; k < p.length; k += 2) run.push(run[run.length - 1] + Math.hypot(p[k] - p[k - 2], p[k + 1] - p[k - 1]));
+      const length = run[run.length - 1], n = Math.max(2, Math.ceil(length / STEP) + 1);
+      const x = new Float32Array(n), y = new Float32Array(n), z = new Float32Array(n), s = new Float32Array(n);
+      for (let k = 0, j = 0; k < n; k++) {
+        const d = (length * k) / (n - 1);
+        while (j < run.length - 2 && run[j + 1] < d) j++;
+        const t = (d - run[j]) / (run[j + 1] - run[j] || 1);
+        s[k] = d;
+        x[k] = p[j * 2] + (p[j * 2 + 2] - p[j * 2]) * t;
+        z[k] = p[j * 2 + 1] + (p[j * 2 + 3] - p[j * 2 + 1]) * t;
+      }
+      const edge = { id: i, a: e.a, b: e.b, level: e.l, main: e.k === 1, tram: !!(e.f & TRAM), street: !!(e.f & STREET), name: e.n, x, y, z, s, length, stops: [] };
+      this.edges.push(edge);
+      (this.at[e.a] ??= []).push(i);
+      (this.at[e.b] ??= []).push(i);
+    }
+    this.stations(net);
+    this.heights(area, net, edits);
+  }
+
+  /**
+   * Heights are solved for, not guessed piece by piece. Every sample has a height it would like (the ground, or so
+   * many storeys up or down) and bounds it has to keep: clear of what it passes over, under what it tunnels below.
+   * The bounds are carried along the track at the steepest grade, and the liked heights are smoothed between them.
+   */
+  private heights(area: Area, net: Network, edits: RailEdit[]) {
+    // one value for each node and each inner sample, linked along the track
+    const id: Int32Array[] = [];
+    let count = 0;
+    const nodeId = new Map<number, number>();
+    const node = (n: number) => nodeId.get(n) ?? (nodeId.set(n, count), count++);
+    for (const e of this.edges) {
+      const ids = new Int32Array(e.x.length);
+      ids[0] = node(e.a);
+      for (let k = 1; k < ids.length - 1; k++) ids[k] = count++;
+      ids[ids.length - 1] = node(e.b);
+      id.push(ids);
+    }
+    const from: number[] = [], to: number[] = [], len: number[] = [];
+    this.edges.forEach((e, i) => {
+      for (let k = 1; k < e.x.length; k++) from.push(id[i][k - 1]), to.push(id[i][k]), len.push(e.s[k] - e.s[k - 1]);
+    });
+
+    // how long the bridge or tunnel is that each piece of one is part of
+    const flags = (i: number) => net.edges[i].f;
+    const runs = (flag: number) => {
+      const length = new Float32Array(this.edges.length);
+      for (let i = 0; i < this.edges.length; i++) {
+        if (!(flags(i) & flag) || length[i]) continue;
+        const run = [i];
+        let total = 0;
+        length[i] = 1;
+        for (let q = 0; q < run.length; q++) {
+          const e = this.edges[run[q]];
+          total += e.length;
+          for (const n of [e.a, e.b])
+            for (const j of this.at[n])
+              if (flags(j) & flag && !length[j] && (flag === TUNNEL || this.edges[j].level === e.level)) (length[j] = 1), run.push(j);
+        }
+        for (const j of run) length[j] = total;
+      }
+      return length;
+    };
+    const bridgeRun = runs(BRIDGE), tunnelRun = runs(TUNNEL);
+    // the tunnels that do go under: two layers or more down, or with other track above, anywhere along the run
+    const under = new Set(net.over.map((o) => o[2])), dives = new Set<number>();
+    const queue = this.edges.map((_e, i) => i).filter((i) => flags(i) & TUNNEL && (this.edges[i].level < -1 || under.has(i)));
+    for (const i of queue) dives.add(i);
+    for (const i of queue)
+      for (const n of [this.edges[i].a, this.edges[i].b])
+        for (const j of this.at[n]) if (flags(j) & TUNNEL && !dives.has(j)) dives.add(j), queue.push(j);
+
+    const ground = new Float32Array(count), like = new Float32Array(count), pull = new Float32Array(count);
+    const lo = new Float32Array(count).fill(-1e9), hi = new Float32Array(count).fill(1e9);
+    const seen = new Uint8Array(count);
+    this.edges.forEach((e, i) => {
+      const f = flags(i), viaduct = f & IS_VIADUCT || (f & BRIDGE && bridgeRun[i] >= LONG) || (f & EMBANKMENT && e.level > 0);
+      // below the others but not mapped as a tunnel: open to the sky, in a cutting
+      const covered = f & TUNNEL && (tunnelRun[i] < SHORT || (tunnelRun[i] < COVERED && !dives.has(i))), tunnel = f & TUNNEL && !covered, sunk = !(f & TUNNEL) && e.level < 0;
+      for (let k = 0; k < e.x.length; k++) {
+        const v = id[i][k];
+        // on a bank the survey is read at its crest, in a cutting at its floor: the mapped line is often a little off
+        let g = area.height(e.x[k], e.z[k]);
+        if (f & (EMBANKMENT | CUTTING) || sunk) {
+          const a = Math.max(0, k - 1), b = Math.min(e.x.length - 1, k + 1), d = Math.hypot(e.x[b] - e.x[a], e.z[b] - e.z[a]) || 1;
+          for (const off of [-10, -5, 5, 10]) {
+            const h = area.height(e.x[k] + ((e.z[b] - e.z[a]) / d) * off, e.z[k] - ((e.x[b] - e.x[a]) / d) * off);
+            g = f & EMBANKMENT ? Math.max(g, h) : Math.min(g, h);
+          }
+        }
+        let want = g, weight = 0.06;
+        if (tunnel) (want = g - DEPTH - 3 * Math.max(0, -e.level - 1)), (weight = 0.1), (hi[v] = Math.min(hi[v], g - DEPTH + 1));
+        else if (covered) weight = 0; // holds the line of what is on both sides of it
+        else if (sunk) weight = 0.1; // the survey already has the floor of the cutting
+        else if (viaduct) (want = g + STOREY + HIGHER * Math.min(2, Math.max(0, e.level - 1))), (weight = 0.1);
+        else if (f & BRIDGE) weight = 0; // a short bridge holds the line of what is on both sides of it
+        else if (f & TRAM) weight = 0.3; // trams follow the lie of the land more closely
+        // where pieces meet, the one on the ground has the say
+        if (!seen[v] || e.level === 0) (ground[v] = g), (like[v] = want), (pull[v] = weight), (seen[v] = 1);
+      }
+      for (const [s, h] of net.edges[i].lo ?? []) {
+        // a span of the deck each side of what is crossed
+        for (let k = 0; k < e.x.length; k++)
+          if (Math.abs(e.s[k] - s) < 8) lo[id[i][k]] = Math.max(lo[id[i][k]], area.height(e.x[k], e.z[k]) + Math.min(h, CLEAR));
+      }
+    });
+
+    // what was set by hand stands, whatever the map and the crossings say
+    const forced = new Uint8Array(count);
+    for (const edit of edits)
+      for (const [e, k] of this.stretch(area, edit)) {
+        const v = id[e.id][k], g = area.height(e.x[k], e.z[k]);
+        like[v] = edit.kind === 'ground' ? g : edit.kind === 'viaduct' ? g + STOREY : g - DEPTH;
+        pull[v] = 0.6;
+        lo[v] = -1e9;
+        hi[v] = 1e9;
+        forced[v] = 1;
+      }
+
+    const spread = (limit: Float32Array, sign: 1 | -1) => {
+      for (let changed = true, round = 0; changed && round < 300; round++) {
+        changed = false;
+        const pass = (a: number, b: number, d: number) => {
+          const v = limit[a] + sign * GRADE * d;
+          if (sign > 0 ? v < limit[b] - 0.01 : v > limit[b] + 0.01) (limit[b] = v), (changed = true);
+        };
+        for (let k = 0; k < from.length; k++) pass(from[k], to[k], len[k]);
+        for (let k = from.length - 1; k >= 0; k--) pass(to[k], from[k], len[k]);
+      }
+      return limit;
+    };
+
+    // platforms are level: the samples each side of a calling point share their height
+    const platforms: number[][] = [];
+    this.edges.forEach((e, i) => {
+      for (const q of e.stops) platforms.push(Array.from(id[i]).filter((_v, k) => Math.abs(e.s[k] - q.s) < (e.tram ? 15 : 100)));
+    });
+    const sample = (i: number, s: number) => id[i][Math.round((Math.max(0, Math.min(this.edges[i].length, s)) / this.edges[i].length) * (id[i].length - 1))];
+
+    let y = like.slice(), next = new Float32Array(count);
+    const weight = new Float32Array(count);
+    for (let pass = 0; pass < 3; pass++) {
+      const floor = spread(lo.slice(), -1), ceil = spread(hi.slice(), 1);
+      const clamp = (v: number, h: number) => (forced[v] ? h : floor[v] > ceil[v] ? (floor[v] + ceil[v]) / 2 : Math.max(floor[v], Math.min(ceil[v], h)));
+      for (let round = 0, rounds = pass ? 200 : 340; round < rounds; round++) {
+        // towards the end the liked heights let go, and what is left is rounding the track off
+        const settling = round >= rounds - 60;
+        for (let v = 0; v < count; v++) (next[v] = settling ? y[v] : like[v] * pull[v]), (weight[v] = settling ? 1 : pull[v]);
+        for (let k = 0; k < from.length; k++) {
+          next[from[k]] += y[to[k]], weight[from[k]]++;
+          next[to[k]] += y[from[k]], weight[to[k]]++;
+        }
+        for (let v = 0; v < count; v++) next[v] = clamp(v, next[v] / (weight[v] || 1));
+        [y, next] = [next, y];
+        if (round % 20 === 19 && !settling)
+          for (const p of platforms) {
+            let mean = 0;
+            for (const v of p) mean += y[v] / p.length;
+            for (const v of p) y[v] = clamp(v, mean);
+          }
+        if (round === rounds - 60) {
+          // nowhere steeper than GRADE: half way between the gentlest track that is nowhere lower and nowhere higher
+          const above = spread(y.slice(), -1), below = spread(y.slice(), 1);
+          for (let v = 0; v < count; v++) y[v] = clamp(v, (above[v] + below[v]) / 2);
+        }
+      }
+      // two tracks crossing: where they are still too close, the upper goes up, or the lower down if it is in a tunnel
+      for (const [a, sa, b, sb] of net.over) {
+        const u = sample(a, sa), d = sample(b, sb);
+        if (y[u] - y[d] >= APART - 0.3) continue;
+        if (this.edges[b].level < 0) hi[d] = Math.min(hi[d], y[u] - APART);
+        else lo[u] = Math.max(lo[u], y[d] + APART);
+      }
+    }
+    this.edges.forEach((e, i) => {
+      for (let k = 0; k < e.x.length; k++) e.y[k] = y[id[i][k]] + (e.street ? 0.08 : 0.35);
+    });
+  }
+
+  /** The sample of this line nearest a place, within `reach` metres. */
+  nearest(x: number, z: number, reach: number, like?: { name: string; level: number }): { edge: Edge; k: number; d: number } | null {
+    let best: { edge: Edge; k: number; d: number } | null = null, score = Infinity;
+    for (const e of this.edges)
+      for (let k = 0; k < e.x.length; k++) {
+        const d = Math.hypot(e.x[k] - x, e.z[k] - z);
+        if (d > reach) continue;
+        // among lines lying over one another, the one that was meant
+        const s = d + (like && (e.name !== like.name || e.level !== like.level) ? 3 : 0);
+        if (s < score) (score = s), (best = { edge: e, k, d });
+      }
+    return best;
+  }
+
+  /** The samples a rail edit covers. */
+  stretch(area: Area, edit: RailEdit): [Edge, number][] {
+    const [x, z] = toLocal(area, edit.at), from = this.nearest(x, z, 8, edit);
+    if (!from) return [];
+    const found = new Map<Edge, Set<number>>();
+    const take = (e: Edge, k: number) => (found.get(e) ?? found.set(e, new Set()).get(e)!).add(k);
+    const best = new Map<string, number>();
+    // walk both ways from the place, on through the points as far as the length reaches
+    const walk = (edge: Edge, s: number, dir: 1 | -1, left: number) => {
+      const key = `${edge.id},${dir}`;
+      if ((best.get(key) ?? -1) >= left) return;
+      best.set(key, left);
+      for (let k = 0; k < edge.x.length; k++) {
+        const d = (edge.s[k] - s) * dir;
+        if (d >= -0.1 && d <= left) take(edge, k);
+      }
+      const rest = left - (dir === 1 ? edge.length - s : s);
+      if (rest > 0) for (const next of this.branches({ edge, s, dir })) walk(next.spot.edge, next.spot.s, next.spot.dir, rest);
+    };
+    const s = from.edge.s[from.k];
+    walk(from.edge, s, 1, edit.length / 2);
+    walk(from.edge, s, -1, edit.length / 2);
+    if (edit.wide) {
+      // and whatever runs alongside what has been taken
+      const along: [number, number, number, number][] = [];
+      for (const [e, ks] of found)
+        for (const k of ks) {
+          const a = Math.max(0, k - 1), b = Math.min(e.x.length - 1, k + 1), d = Math.hypot(e.x[b] - e.x[a], e.z[b] - e.z[a]) || 1;
+          along.push([e.x[k], e.z[k], (e.x[b] - e.x[a]) / d, (e.z[b] - e.z[a]) / d]);
+        }
+      const box = along.reduce((r, [px, pz]) => [Math.min(r[0], px), Math.min(r[1], pz), Math.max(r[2], px), Math.max(r[3], pz)], [1e9, 1e9, -1e9, -1e9]);
+      for (const e of this.edges)
+        for (let k = 0; k < e.x.length; k++) {
+          if (e.x[k] < box[0] - 20 || e.x[k] > box[2] + 20 || e.z[k] < box[1] - 20 || e.z[k] > box[3] + 20) continue;
+          if (along.some(([px, pz, dx, dz]) => Math.abs((e.x[k] - px) * dx + (e.z[k] - pz) * dz) < 3 && Math.abs((e.z[k] - pz) * dx - (e.x[k] - px) * dz) < 20)) take(e, k);
+        }
+    }
+    return [...found].flatMap(([e, ks]) => [...ks].map((k): [Edge, number] => [e, k]));
+  }
+
+  /** Stations get a calling point on each running track that passes them. */
+  private stations(net: Network) {
+    const grid = new Map<string, [Edge, number][]>(), key = (x: number, z: number) => `${Math.floor(x / 50)},${Math.floor(z / 50)}`;
+    for (const e of this.edges)
+      if (e.main)
+        for (let k = 0; k < e.x.length; k++) {
+          const c = key(e.x[k], e.z[k]);
+          (grid.get(c) ?? grid.set(c, []).get(c)!).push([e, k]);
+        }
+    for (const st of net.stations) {
+      // the stop positions mapped on the track, or failing those the station's own point
+      const exact = st.p.some((p) => p[2]);
+      for (const [x, z] of st.p.filter((p) => !!p[2] === exact)) {
+        const reach = exact ? 3 : 45, best = new Map<Edge, [number, number]>();
+        for (let i = -1; i <= 1; i++)
+          for (let j = -1; j <= 1; j++)
+            for (const [e, k] of grid.get(key(x + i * 50, z + j * 50)) ?? []) {
+              const d = Math.hypot(e.x[k] - x, e.z[k] - z);
+              if (d < reach && d < (best.get(e)?.[0] ?? Infinity)) best.set(e, [d, e.s[k]]);
+            }
+        for (const [e, [, s]] of best) if (!e.stops.some((q) => q.name === st.n)) e.stops.push({ s, name: st.n });
+      }
+    }
+  }
+
+  /** Position at `s` metres along an edge. */
+  point(e: Edge, s: number, out: Point): Point {
+    const f = Math.max(0, Math.min(1, s / e.length)) * (e.x.length - 1), i = Math.min(e.x.length - 2, Math.floor(f)), t = f - i;
+    out.x = e.x[i] + (e.x[i + 1] - e.x[i]) * t;
+    out.y = e.y[i] + (e.y[i + 1] - e.y[i]) * t;
+    out.z = e.z[i] + (e.z[i + 1] - e.z[i]) * t;
+    return out;
+  }
+
+  /** The unit heading (x, z) at an end of an edge, pointing out of the edge when `out`. */
+  private heading(e: Edge, atB: boolean): [number, number] {
+    const n = e.x.length, i = atB ? n - 1 : 0, j = atB ? Math.max(0, n - 4) : Math.min(n - 1, 3);
+    const dx = e.x[i] - e.x[j], dz = e.z[i] - e.z[j], d = Math.hypot(dx, dz) || 1;
+    return [dx / d, dz / d];
+  }
+
+  /** The ways on from the end a walker is heading for, straightest first; `turn` > 0 is to the right. */
+  branches({ edge, dir }: Spot) {
+    const atB = dir === 1, node = atB ? edge.b : edge.a, [hx, hz] = this.heading(edge, atB);
+    const out: { spot: Spot; turn: number; bend: number }[] = [];
+    for (const i of this.at[node] ?? []) {
+      const o = this.edges[i];
+      if (o === edge) continue;
+      for (const fromA of [true, false]) {
+        if ((fromA ? o.a : o.b) !== node) continue;
+        const [ox, oz] = this.heading(o, !fromA), dx = -ox, dz = -oz;
+        const bend = Math.acos(Math.max(-1, Math.min(1, hx * dx + hz * dz)));
+        if (bend < 0.75) out.push({ spot: { edge: o, s: fromA ? 0 : o.length, dir: fromA ? 1 : -1 }, turn: hx * dz - hz * dx, bend });
+      }
+    }
+    return out.sort((a, b) => a.bend - b.bend);
+  }
+
+  /** The way a train takes: straight on, running lines before sidings, or the side asked for. */
+  choose(spot: Spot, steer = 0): Spot | null {
+    const all = this.branches(spot);
+    if (!all.length) return null;
+    if (steer) return [...all].sort((a, b) => (b.turn - a.turn) * steer)[0].spot;
+    return (all.find((c) => c.spot.edge.main && c.bend < 0.3) ?? all[0]).spot;
+  }
+
+  /** Move a spot forward; returns false at the end of the track. */
+  advance(spot: Spot, d: number, steer = 0): boolean {
+    for (;;) {
+      const left = spot.dir === 1 ? spot.edge.length - spot.s : spot.s;
+      if (d <= left) {
+        spot.s += spot.dir * d;
+        return true;
+      }
+      const next = this.choose(spot, steer);
+      if (!next) {
+        spot.s = spot.dir === 1 ? spot.edge.length : 0;
+        return false;
+      }
+      d -= left;
+      Object.assign(spot, next);
+    }
+  }
+
+  /** The next calling point ahead within `reach` metres, going the straight way. */
+  nextStop(spot: Spot, reach = 6000, skip = ''): { name: string; distance: number } | null {
+    const at = { ...spot };
+    for (let gone = 0, hops = 0; gone < reach && hops < 400; hops++) {
+      let best: { name: string; distance: number } | null = null;
+      for (const q of at.edge.stops) {
+        const d = (q.s - at.s) * at.dir;
+        if (d >= -8 && q.name !== skip && (!best || d < best.distance - gone)) best = { name: q.name, distance: gone + d };
+      }
+      if (best) return best;
+      gone += at.dir === 1 ? at.edge.length - at.s : at.s;
+      const next = this.choose(at);
+      if (!next) break;
+      Object.assign(at, next);
+    }
+    return null;
+  }
+}
