@@ -1,0 +1,1 @@
+var e=[[`黄緑`,0x9acd32],[`緑`,41308],[`水色`,45797],[`青`,1925060],[`紫`,9064383],[`ピンク`,0xe8559a],[`赤`,0xd92b2b],[`オレンジ`,0xf37a1f],[`黄`,0xf5c800],[`茶`,9132587]],t=`railway.color`;function n(){let n=Number(localStorage.getItem(t)??NaN);return e.some(([,e])=>e===n)?n:e[0][1]}var r=e=>localStorage.setItem(t,String(e));export{r as n,n as r,e as t};

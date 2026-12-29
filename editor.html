@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Railway Map 編集</title>
+    <style>html,body{color:#fff;background:#10141c;height:100%;margin:0;font:14px/1.6 Yu Gothic UI,Meiryo,sans-serif;overflow:hidden}canvas{cursor:grab;touch-action:none;width:100%;height:100%;display:block}.box{background:#0c1018e6;border-radius:8px;padding:10px 14px;position:fixed}button,select{font:inherit;color:#fff;background:#222a38;border:1px solid #44506a;border-radius:6px;padding:2px 10px}button.on{background:#3d6fd1;border-color:#8fb2ff}button:disabled{opacity:.4}#bar{align-items:center;gap:6px;display:flex;top:12px;left:12px}#panel{width:250px;top:12px;right:12px}#panel .row{flex-wrap:wrap;gap:6px;margin:8px 0;display:flex}#list{max-height:30vh;padding:0;font-size:12px;list-style:none;overflow:auto}#list li{cursor:pointer;justify-content:space-between;gap:6px;margin-bottom:4px;display:flex}#legend{font-size:12px;bottom:12px;left:12px}#legend b{vertical-align:middle;width:18px;height:4px;margin:0 4px 0 10px;display:inline-block}#status{white-space:nowrap;bottom:12px;left:50%;transform:translate(-50%)}#status:empty{display:none}[hidden]{display:none!important}</style>
+    <script type="module" crossorigin src="./assets/editor-E7hg719_.js"></script>
+    <link rel="modulepreload" crossorigin href="./assets/cells-CZia30i_.js">
+    <link rel="modulepreload" crossorigin href="./assets/track-CYA0wGpi.js">
+  </head>
+  <body>
+    <canvas id="map"></canvas>
+    <div class="box" id="bar">
+      <button id="back">← 走行画面</button>
+      <button id="modeHeight" class="on">高さを指定</button>
+      <button id="modeRemove">建物を消す</button>
+      <button id="undo" disabled>元に戻す</button>
+      <button id="save" disabled>保存</button>
+    </div>
+    <div class="box" id="panel">
+      <div id="hint">線路か道路をクリックしてください。</div>
+      <div id="choose" hidden>
+        <b id="what"></b>
+        <div class="row">
+          長さ
+          <select id="length">
+            <option value="30">30m</option>
+            <option value="100" selected>100m</option>
+            <option value="300">300m</option>
+            <option value="1000">1km</option>
+            <option value="3000">3km</option>
+          </select>
+          <label id="wideBox"><input type="checkbox" id="wide" checked /> 並ぶ線路も</label>
+        </div>
+        <div class="row" id="railKinds">
+          <button data-rail="ground">地上</button>
+          <button data-rail="viaduct">高架</button>
+          <button data-rail="tunnel">トンネル</button>
+        </div>
+        <div class="row" id="roadKinds">
+          <button data-road="ground">地上</button>
+          <button data-road="raised">高架</button>
+        </div>
+      </div>
+      <div>指定した内容</div>
+      <ul id="list"></ul>
+    </div>
+    <div class="box" id="legend">
+      線路:<b style="background:#e6e9ee"></b>地上<b style="background:#ffab3d"></b>高架<b style="background:#b47cff"></b>トンネル<br />
+      ドラッグで移動、ホイールで拡大縮小。建物と道路は拡大すると表示します。
+    </div>
+    <div class="box" id="status">読み込み中…</div>
+  </body>
+</html>
