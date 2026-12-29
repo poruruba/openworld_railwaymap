@@ -137,5 +137,6 @@ function maps(): Plugin {
 export default defineConfig({
   plugins: [saveEdits(), maps()],
   server: { watch: { ignored: ['**/public/edits.json', '**/public/cells/**', '**/public/overview/**'] } },
+  base: './',
   build: { rollupOptions: { input: ['index.html', 'play.html', 'editor.html'] } },
 });
