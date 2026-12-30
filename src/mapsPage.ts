@@ -4,7 +4,7 @@
  * cells along the way that are missing are downloaded.
  */
 import { CLAT, CLON, cellKey, chosenStart, currentStart, listCells, runFrom } from './cells';
-import { TRAIN_COLORS, setTrainColor, trainColor } from './color';
+import { CAR_COUNTS, TRAIN_COLORS, setTrainCars, setTrainColor, trainCars, trainColor } from './color';
 import { along, cellsAlong, findRoute, preferred, stationsAlong, type Route } from './route';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -83,6 +83,11 @@ async function main() {
       await new Promise((r) => setTimeout(r, 2000));
     }
   };
+  /** Whether something can be downloaded here; if not, say why to the one who has just tried. */
+  const canDownload = () => {
+    if (!server) alert('ダウンロードは、npm run dev で開いているときだけできます。');
+    return server;
+  };
   const ask = async (body: object) => {
     if (busy) return;
     busy = true;
@@ -138,7 +143,6 @@ async function main() {
     $('hint').textContent = view.zoom < GRID_FROM ? '拡大すると、マス目が出ます。'
       : !chosen.length ? '駅をクリックしてください。線路がない所は、マス目をクリックすると取得します。'
         : full ? '続けて駅をクリックすると、そこが行き先になり、前の駅は経由駅になります。選んだ駅をもう一度クリックすると外れます。' : ready() ? 'ここから走れます。行き先の駅も選べます。' : '行き先の駅をクリックしてください。';
-    if (!server) $('hint').textContent += ' ダウンロードは、npm run dev で開いているときだけできます。';
     let text = chosen.map((s) => s.name).join(' → ');
     if (full && route) text += `\n${route.names.join('、') || '線路'}　約${route.km.toFixed(1)}km\n${need ? `線路沿いの未取得 ${need} マス` : '取得済み'}`;
     else if (full) text += lacking.length ? `\n間の線路が未取得です（大きいマス ${lacking.length} 個）。` : '\n線路でつながる経路が見つかりません。間の大きいマスを増やしてください。';
@@ -146,7 +150,7 @@ async function main() {
     $('pair').textContent = text;
     $('lines').hidden = !full || !lacking.length;
     $('get').hidden = !need || need > MAX_CELLS;
-    $<HTMLButtonElement>('get').disabled = $<HTMLButtonElement>('lines').disabled = busy || !server;
+    $<HTMLButtonElement>('get').disabled = $<HTMLButtonElement>('lines').disabled = busy;
     $('run').hidden = !ready() || (full && (!route || need > 0));
     $('clear').hidden = !chosen.length;
     $('busy').hidden = !busy;
@@ -301,7 +305,7 @@ async function main() {
     } else {
       const lat = latOf(view.y + (py - canvas.clientHeight / 2) / size()), lon = lonOf(view.x + (px - canvas.clientWidth / 2) / size());
       const key = `${Math.floor(lat / DLAT)}_${Math.floor(lon / DLON)}`;
-      if (!cells.has(key) && server && !busy && confirm('このマス（約20km四方）の駅名と路線をダウンロードしますか？')) void ask({ cell: key });
+      if (!cells.has(key) && !busy && canDownload() && confirm('このマス（約20km四方）の駅名と路線をダウンロードしますか？')) void ask({ cell: key });
     }
     panel();
     redraw();
@@ -344,6 +348,11 @@ async function main() {
     };
     $('colors').append(button);
   }
+  // and how long it is
+  const cars = $<HTMLSelectElement>('cars');
+  for (const count of CAR_COUNTS) cars.add(new Option(`${count}両`, String(count)));
+  cars.value = String(trainCars());
+  cars.onchange = () => setTrainCars(Number(cars.value));
 
   // the last run again, if there was one and its map is still here
   const last = chosenStart();
@@ -358,10 +367,12 @@ async function main() {
     panel();
     redraw();
   };
-  $('get').onclick = () => void ask({ cells: wanted });
+  $('get').onclick = () => {
+    if (canDownload()) void ask({ cells: wanted });
+  };
   // the squares between the stations, one after another; a failure stops the run of them
   $('lines').onclick = async () => {
-    if (!confirm(`間の大きいマス ${lacking.length} 個の駅名と路線をダウンロードしますか？`)) return;
+    if (!canDownload() || !confirm(`間の大きいマス ${lacking.length} 個の駅名と路線をダウンロードしますか？`)) return;
     for (const key of [...lacking]) {
       cells.delete(key);
       await ask({ cell: key });

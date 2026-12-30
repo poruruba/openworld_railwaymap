@@ -122,6 +122,33 @@ def locate(name, near):
 DLAT, DLON = 0.18, 0.22  # a square of the map page's grid, 10 x 10 cells, as in src/mapsPage.ts
 
 
+def operators(tags):
+    return {o.split('(')[0].strip() for o in tags.get('operator', '').split(';') if o.strip()}
+
+
+def underground(tags):
+    return tags.get('subway') == 'yes' or tags.get('station') == 'subway'
+
+
+def served(node, ways):
+    """
+    Whether trains other than underground ones call at a station that is tagged as a subway one, as some on ordinary
+    lines are: one of their tracks runs by it, and it says it has trains or it is run by the same company.
+    """
+    k = math.cos(math.radians(node['lat']))
+    for way in ways:
+        if node['tags'].get('train') != 'yes' and not operators(node['tags']) & operators(way.get('tags', {})):
+            continue
+        g = way.get('geometry', [])
+        for a, b in zip(g, g[1:]):
+            x, y = (node['lon'] - a['lon']) * k, node['lat'] - a['lat']
+            dx, dy = (b['lon'] - a['lon']) * k, b['lat'] - a['lat']
+            u = max(0, min(1, (x * dx + y * dy) / (dx * dx + dy * dy or 1)))
+            if math.hypot(x - dx * u, y - dy * u) * 111320 < 20:
+                return True
+    return False
+
+
 def overview(key):
     """The lines and stations of one grid square, for choosing from on the map page."""
     i, j = (int(v) for v in key.split('_'))
@@ -130,11 +157,13 @@ def overview(key):
     els = overpass(f'view_{key}.json', f'[out:json][timeout:180];(way["railway"~"^(rail|light_rail|monorail|tram)$"][!"service"]({box});'
                    f'node["railway"~"^(station|halt|tram_stop)$"]({box}););out body geom;')
     lines, names, stations = [], [], []
+    ways = [el for el in els if el['type'] == 'way']
     used = {}
     for el in els:
         for n in el.get('nodes', []):
             used[n] = used.get(n, 0) + 1
-    for el in els:
+    # ordinary stations first: one tagged as a subway one stands for a name only where there is no other
+    for el in sorted(els, key=lambda el: underground(el.get('tags', {}))):
         t = el.get('tags', {})
         if el['type'] == 'way':
             p = [(n, round(g['lat'], 5), round(g['lon'], 5)) for n, g in zip(el['nodes'], el.get('geometry', [])) if g]
@@ -146,7 +175,7 @@ def overview(key):
             names.append(t.get('name', ''))
             continue
         name = (t.get('name') or '').removesuffix('駅')
-        if not name or t.get('subway') == 'yes' or t.get('station') == 'subway':
+        if not name or underground(t) and not served(el, ways):
             continue
         if not any(n == name and abs(a - el['lat']) + abs(o - el['lon']) < 0.01 for n, a, o in stations):
             stations.append([name, round(el['lat'], 5), round(el['lon'], 5)])

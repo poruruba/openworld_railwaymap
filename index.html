@@ -10,6 +10,7 @@
       .box { position: fixed; background: rgba(12, 16, 24, 0.9); border-radius: 8px; padding: 10px 14px; }
       button { font: inherit; background: #222a38; color: #fff; border: 1px solid #44506a; border-radius: 6px; padding: 2px 10px; }
       button:disabled { opacity: 0.4; }
+      select { font: inherit; background: #222a38; color: #fff; border: 1px solid #44506a; border-radius: 6px; padding: 1px 6px; margin-left: 6px; }
       #resume { width: 100%; margin-bottom: 8px; }
       #colors button { width: 22px; height: 22px; padding: 0; margin: 2px 4px 2px 0; border-radius: 50%; cursor: pointer; }
       #colors button.on { border-color: #fff; box-shadow: 0 0 0 2px #fff; }
@@ -39,6 +40,7 @@
       <hr />
       <div>電車の色</div>
       <div id="colors"></div>
+      <div><label>両数 <select id="cars"></select></label></div>
       <hr />
       <div class="key"><i class="dot" style="background:#0b8f4d;border:2px solid #fff"></i>ダウンロード済みの駅（周り 500m を含む）</div>
       <div class="key"><i class="dot" style="background:#fff;border:2px solid #6b7aa0"></i>ダウンロードが必要な駅</div>

@@ -8,6 +8,8 @@ import type { Point, Spot, Track } from './track';
 
 const CAR = 19.6, GAP = 0.4;
 export const POWER = 5, BRAKE = 8; // notches
+/** How the automatic driver comes into a station: slowing at this rate, from this far out held to it, never under a creep. */
+const SLOWING = 0.6, APPROACH = 40, CREEP = 0.14;
 const LIMIT = 200 / 3.6;
 const TRAM_CAR = 13, TRAM_LIMIT = 50 / 3.6;
 
@@ -50,6 +52,8 @@ export class Train {
   /** -1 take the left branch, 1 the right, 0 straight on. */
   steer = 0;
   private wait = 0;
+  /** The speed the automatic driver holds for the last metres up to a mark, in place of what the notch would give. */
+  private approach: number | null = null;
   private served = '';
   private turned = false;
   readonly length: number;
@@ -157,6 +161,7 @@ export class Train {
 
   /** The automatic driver: keep to a sensible speed and stop with the front at each station's mark. */
   private drive(dt: number) {
+    this.approach = null;
     if (this.wait > 0) {
       this.wait -= dt;
       this.notch = -4;
@@ -165,10 +170,17 @@ export class Train {
     const next = this.track.nextStop(this.middle, 1500, this.served);
     const ahead = next ? next.distance : Infinity;
     // short of a train in front by twenty metres
-    const allowed = Math.min(75 / 3.6, this.limit, Math.sqrt(2 * 0.75 * Math.max(0, Math.min(ahead - 1, this.room - 20))));
+    const allowed = Math.min(75 / 3.6, this.limit, Math.sqrt(2 * SLOWING * Math.max(0, Math.min(ahead, this.room - 20))));
     this.notch = this.speed > allowed + 0.3 ? -Math.min(BRAKE, 2 + Math.round((this.speed - allowed) * 2)) : this.speed < allowed - 1.5 ? 4 : 0;
     if (this.room <= 20) this.notch = -BRAKE;
-    if (next && ahead < 4 && this.speed < 1.5) {
+    if (next && ahead < APPROACH && this.room > 20) {
+      // down evenly to the mark, creeping the last of the way, so that it comes to rest without a jolt
+      const held = Math.max(CREEP, Math.sqrt(2 * SLOWING * Math.max(0, ahead)));
+      this.approach = this.speed > held ? Math.max(held, this.speed - 1.5 * dt) : Math.min(held, this.speed + 0.5 * dt);
+      this.notch = -2;
+    }
+    if (next && ahead < 0.02 && this.speed <= CREEP * 2) {
+      this.approach = null;
       this.speed = 0;
       this.served = next.name;
       this.turned = false;
@@ -178,9 +190,10 @@ export class Train {
 
   update(dt: number) {
     if (this.auto) this.drive(dt);
+    else this.approach = null;
     const push = this.notch > 0 ? (this.notch / POWER) * 0.85 * Math.max(0.25, 1 - (this.speed / this.limit) ** 2) : 0;
     const brake = this.notch < 0 ? (-this.notch / BRAKE) * 1.25 : 0;
-    this.speed = Math.max(0, Math.min(this.limit, this.speed + (push - brake - (this.speed > 0 ? 0.015 : 0)) * dt));
+    this.speed = this.approach ?? Math.max(0, Math.min(this.limit, this.speed + (push - brake - (this.speed > 0 ? 0.015 : 0)) * dt));
     let step = this.speed * dt;
     while (step > 0) {
       const d = Math.min(step, 3);

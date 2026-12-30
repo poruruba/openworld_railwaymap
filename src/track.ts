@@ -39,6 +39,11 @@ export interface Edge {
   s: Float32Array;
   length: number;
   stops: { s: number; name: string }[];
+  /**
+   * The platforms along this edge, by the place of their middle measured along it: that may be before its start or past
+   * its end, where the platform of a calling point on a neighbouring edge carries on over this one.
+   */
+  bays: { s: number; name: string }[];
 }
 
 /** A place on the track, facing one way: `s` metres from node a, moving towards b when dir is 1. */
@@ -64,12 +69,13 @@ export class Track {
         x[k] = p[j * 2] + (p[j * 2 + 2] - p[j * 2]) * t;
         z[k] = p[j * 2 + 1] + (p[j * 2 + 3] - p[j * 2 + 1]) * t;
       }
-      const edge = { id: i, a: e.a, b: e.b, level: e.l, main: e.k === 1, tram: !!(e.f & TRAM), street: !!(e.f & STREET), name: e.n, x, y, z, s, length, stops: [] };
+      const edge = { id: i, a: e.a, b: e.b, level: e.l, main: e.k === 1, tram: !!(e.f & TRAM), street: !!(e.f & STREET), name: e.n, x, y, z, s, length, stops: [], bays: [] };
       this.edges.push(edge);
       (this.at[e.a] ??= []).push(i);
       (this.at[e.b] ??= []).push(i);
     }
     this.stations(net);
+    this.platforms();
     this.heights(area, net, edits);
   }
 
@@ -188,7 +194,7 @@ export class Track {
     // platforms are level: the samples each side of a calling point share their height
     const platforms: number[][] = [];
     this.edges.forEach((e, i) => {
-      for (const q of e.stops) platforms.push(Array.from(id[i]).filter((_v, k) => Math.abs(e.s[k] - q.s) < (e.tram ? 15 : 100)));
+      for (const q of e.bays) platforms.push(Array.from(id[i]).filter((_v, k) => Math.abs(e.s[k] - q.s) < (e.tram ? 15 : 100)));
     });
     const sample = (i: number, s: number) => id[i][Math.round((Math.max(0, Math.min(this.edges[i].length, s)) / this.edges[i].length) * (id[i].length - 1))];
 
@@ -286,29 +292,48 @@ export class Track {
     return [...found].flatMap(([e, ks]) => [...ks].map((k): [Edge, number] => [e, k]));
   }
 
-  /** Stations get a calling point on each running track that passes them. */
+  /**
+   * Stations get a calling point on each running track that passes them. A stop position mapped on a side track, as at
+   * a station where expresses pass, is kept there.
+   */
   private stations(net: Network) {
     const grid = new Map<string, [Edge, number][]>(), key = (x: number, z: number) => `${Math.floor(x / 50)},${Math.floor(z / 50)}`;
     for (const e of this.edges)
-      if (e.main)
-        for (let k = 0; k < e.x.length; k++) {
-          const c = key(e.x[k], e.z[k]);
-          (grid.get(c) ?? grid.set(c, []).get(c)!).push([e, k]);
-        }
+      for (let k = 0; k < e.x.length; k++) {
+        const c = key(e.x[k], e.z[k]);
+        (grid.get(c) ?? grid.set(c, []).get(c)!).push([e, k]);
+      }
     for (const st of net.stations) {
       // the stop positions mapped on the track, or failing those the station's own point
       const exact = st.p.some((p) => p[2]);
       for (const [x, z] of st.p.filter((p) => !!p[2] === exact)) {
-        const reach = exact ? 3 : 45, best = new Map<Edge, [number, number]>();
+        const reach = exact ? 3 : 45, best = new Map<Edge, [number, number]>(), side = new Map<Edge, [number, number]>();
         for (let i = -1; i <= 1; i++)
           for (let j = -1; j <= 1; j++)
             for (const [e, k] of grid.get(key(x + i * 50, z + j * 50)) ?? []) {
               const d = Math.hypot(e.x[k] - x, e.z[k] - z);
-              if (d < reach && d < (best.get(e)?.[0] ?? Infinity)) best.set(e, [d, e.s[k]]);
+              const to = e.main ? best : side;
+              if (d < reach && d < (to.get(e)?.[0] ?? Infinity)) to.set(e, [d, e.s[k]]);
             }
-        for (const [e, [, s]] of best) if (!e.stops.some((q) => q.name === st.n)) e.stops.push({ s, name: st.n });
+        for (const [e, [, s]] of best.size || !exact ? best : side) if (!e.stops.some((q) => q.name === st.n)) e.stops.push({ s, name: st.n });
       }
     }
+  }
+
+  /**
+   * A platform runs on each side of a calling point, however the track there is cut into pieces (the map often cuts it
+   * right at the station): follow the track both ways and give the pieces reached their share of it.
+   */
+  private platforms() {
+    for (const e of this.edges) for (const q of e.stops) e.bays.push({ s: q.s, name: q.name });
+    for (const e of this.edges)
+      for (const q of e.stops)
+        for (const dir of [1, -1] as const) {
+          const reach = e.tram ? 12 : 100, spot: Spot = { edge: e, s: q.s, dir };
+          for (let gone = 2; gone <= reach && this.advance(spot, 2); gone += 2) {
+            if (!spot.edge.bays.some((b) => b.name === q.name)) spot.edge.bays.push({ s: spot.s - spot.dir * gone, name: q.name });
+          }
+        }
   }
 
   /** Position at `s` metres along an edge. */

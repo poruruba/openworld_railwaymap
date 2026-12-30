@@ -2,7 +2,7 @@ import * as THREE from './engine';
 import { createRenderer } from './engine';
 import { chosenStart, currentStart } from './cells';
 import { Sound } from './sound';
-import { trainColor } from './color';
+import { trainCars, trainColor } from './color';
 import { Fuji } from './fuji';
 import { loadArea } from './world';
 import { loadEdits, toLocal } from './edits';
@@ -67,6 +67,35 @@ async function main() {
   }
 
   /**
+   * Whether running on from `from` is on the left-hand track of its line: looked at every 100 m for 3 km, since the
+   * tracks at a station, on two levels or round loops, say little. Above zero where it mostly is, below where not.
+   */
+  function keepsLeft(from: Spot) {
+    const spot = { ...from }, at = { x: 0, y: 0, z: 0 }, on = { x: 0, y: 0, z: 0 };
+    let score = 0;
+    for (let gone = 100; gone <= 3000 && track.advance(spot, 100); gone += 100) {
+      track.point(spot.edge, spot.s, at);
+      const ahead = { ...spot };
+      track.advance(ahead, 10);
+      track.point(ahead.edge, ahead.s, on);
+      const hx = on.x - at.x, hz = on.z - at.z, h = Math.hypot(hx, hz) || 1;
+      // the nearest other track of the line running alongside: metres to the right of this one
+      let near = 0;
+      for (const e of track.edges) {
+        if (e === spot.edge || e.name !== spot.edge.name) continue;
+        for (let k = 0; k < e.x.length; k++) {
+          const dx = e.x[k] - at.x, dz = e.z[k] - at.z;
+          if (Math.abs(dx) > 14 || Math.abs(dz) > 14 || Math.abs(e.y[k] - at.y) > 3) continue;
+          const right = (dz * hx - dx * hz) / h;
+          if (Math.abs(dx * hx + dz * hz) / h < 6 && Math.abs(right) > 2 && Math.abs(right) < 9 && (!near || Math.abs(right) < Math.abs(near))) near = right;
+        }
+      }
+      score += Math.sign(near); // the other one on the right: this is the left one
+    }
+    return score;
+  }
+
+  /**
    * Where to set out from a station of a chosen section: on a track that goes to its far end (from the far end,
    * back to its beginning), on the left-hand one. Nothing without a section, or if no track there makes for it.
    */
@@ -99,7 +128,8 @@ async function main() {
           track.advance(next, 30);
           const n = track.point(next.edge, next.s, { x: 0, y: 0, z: 0 }), hx = n.x - at.x, hz = n.z - at.z;
           const left = ((at.x - mx) * hz - (at.z - mz) * hx) / (Math.hypot(hx, hz) || 1); // metres
-          const score = (calls ? 1e6 : 0) + line + Math.max(-50, Math.min(50, left));
+          // the running side first; which side of the station's tracks it is on decides only where that says nothing
+          const score = (calls ? 1e6 : 0) + line + 100 * keepsLeft({ edge, s: q.s, dir }) + Math.max(-50, Math.min(50, left));
           if (!best || score > best.score) best = { spot: { edge, s: q.s, dir }, score };
         }
       }
@@ -134,8 +164,9 @@ async function main() {
       spot = { edge, s, dir: 1 };
       if (!track.advance({ ...spot }, 300)) spot.dir = -1; // at the end of a line, face the way it goes
     }
-    track.advance(spot, spot.edge.tram ? 6.7 : 60); // the middle of the train at the mark
-    train = new Train(track, spot, undefined, trainColor());
+    const cars = spot.edge.tram ? 1 : trainCars();
+    track.advance(spot, spot.edge.tram ? 6.7 : cars * 10); // the middle of the train at the mark
+    train = new Train(track, spot, cars, trainColor());
     if (!turning) traffic.clear();
     traffic.keepOff(train.spot, shuttle ? bound(dest) : null);
     scene.add(train.group);

@@ -51,6 +51,8 @@ function ribbon(a: number[], b: number[], v: number[], keep?: (i: number) => boo
   return g;
 }
 
+/** How far from the middle of the track the edge of a platform is. */
+const PLATFORM_EDGE = 1.8;
 export class Scenery {
   readonly group = new THREE.Group();
   private tiles = new Map<string, Tile>();
@@ -119,20 +121,43 @@ export class Scenery {
   }
 
   /**
-   * The side (1 or -1, as the normal of the track) a platform stands at sample k, or 0: left for preference, as
-   * trains here keep left, and never where another track is in the way.
+   * On which side of a piece of track its platform goes and how wide it is there, or null for none: on the left where it
+   * can, as trains here keep left, narrowed to stay clear of the trains on a neighbouring track.
    */
-  private platformSide(e: Edge, k: number) {
-    if (k + 1 >= e.x.length || !e.stops.some((q) => Math.abs(e.s[k] - q.s) <= (e.tram ? 12 : 100))) return 0;
-    const dx = e.x[k + 1] - e.x[k], dz = e.z[k + 1] - e.z[k], d = Math.hypot(dx, dz) || 1, off = e.tram ? 2.3 : 3.2;
-    for (const s of [1, -1]) {
-      let free = true;
-      this.around(e.x[k] + dx / 2 + (dz / d) * s * off, e.z[k] + dz / 2 - (dx / d) * s * off, e.tram ? 2 : 2.9, (o) => {
-        if (o.e !== e && Math.abs(o.e.y[o.k] - e.y[k]) < 3) free = false;
-      });
-      if (free) return s;
+  private platformAt(e: Edge, k: number) {
+    if (k + 1 >= e.x.length || !e.bays.some((q) => Math.abs(e.s[k] - q.s) <= (e.tram ? 12 : 100))) return null;
+    let best: { side: number; width: number } | null = null;
+    for (const side of [1, -1]) {
+      const room = this.room(e, k, side);
+      // a tram stop is one size: it is there or it is not. A train reaches 1.5 m to each side of its track
+      const width = e.tram ? (room >= 4.3 ? 1.6 : 0) : Math.min(2.8, room - 1.6 - PLATFORM_EDGE);
+      if (width >= (e.tram ? 1.6 : 0.8) && (!best || width > best.width)) best = { side, width };
     }
-    return 0;
+    return best;
+  }
+
+  /** How far to one side of a piece of track the nearest other track at about its height comes (up to 8 m). */
+  private room(e: Edge, k: number, side: number) {
+    const dx = e.x[k + 1] - e.x[k], dz = e.z[k + 1] - e.z[k], d = Math.hypot(dx, dz) || 1;
+    const ax = dx / d, az = dz / d, nx = az * side, nz = -ax * side, mx = e.x[k] + dx / 2, mz = e.z[k] + dz / 2;
+    let room = 8;
+    this.around(mx, mz, 30, ({ e: o, k: j }) => {
+      if (o === e || j + 1 >= o.x.length || Math.abs(o.y[j] - e.y[k]) >= 3) return;
+      // the part of the other piece that runs alongside this one, as distances along and across
+      const [p, q] = [j, j + 1].map((i) => [(o.x[i] - mx) * ax + (o.z[i] - mz) * az, (o.x[i] - mx) * nx + (o.z[i] - mz) * nz]);
+      const span = q[0] - p[0];
+      let from = 0, to = 1;
+      if (Math.abs(span) > 1e-6) {
+        const u = (-d / 2 - p[0]) / span, v = (d / 2 - p[0]) / span;
+        from = Math.max(0, Math.min(u, v));
+        to = Math.min(1, Math.max(u, v));
+      } else if (Math.abs(p[0]) > d / 2) return;
+      if (from > to) return;
+      const l0 = p[1] + (q[1] - p[1]) * from, l1 = p[1] + (q[1] - p[1]) * to;
+      // under 0.35 m all along, it is this track carrying on, or one on the far side
+      if (Math.max(l0, l1) > 0.35) room = Math.min(room, Math.max(0, Math.min(l0, l1)));
+    });
+    return room;
   }
 
   /** Whether a wall on one side would stand where trains on another track run: one joining or parting at another height. */
@@ -500,12 +525,12 @@ export class Scenery {
     const roofed: THREE.BufferGeometry[] = [], lamps: THREE.BufferGeometry[] = [];
     const roofs: THREE.BufferGeometry[] = [], posts: THREE.BufferGeometry[] = [], boards = new Map<THREE.Material, THREE.BufferGeometry[]>();
     for (const { e, k } of this.samples.get(`${t.tx}_${t.ty}`) ?? [])
-      for (const stop of e.stops) {
+      for (const stop of e.bays) {
         if (Math.abs(e.s[k] - stop.s) > (e.tram ? 12 : 100) || k + 1 >= e.x.length) continue;
         const dx = e.x[k + 1] - e.x[k], dz = e.z[k + 1] - e.z[k], d = Math.hypot(dx, dz) || 1;
-        const s = this.platformSide(e, k);
-        if (s) {
-          const off = e.tram ? 2.3 : 3.2, nx = (dz / d) * s, nz = (-dx / d) * s, x = e.x[k] + dx / 2 + nx * off, z = e.z[k] + dz / 2 + nz * off;
+        const at = this.platformAt(e, k);
+        if (at) {
+          const s = at.side, w = at.width, off = e.tram ? 2.3 : PLATFORM_EDGE + w / 2, nx = (dz / d) * s, nz = (-dx / d) * s, x = e.x[k] + dx / 2 + nx * off, z = e.z[k] + dz / 2 + nz * off;
           if (e.tram) {
             slabs.push(new THREE.BoxGeometry(1.6, 0.5, d + 0.15).toNonIndexed().rotateY(Math.atan2(dx, dz)).translate(x, e.y[k] + 0.15, z));
             if (Math.abs(e.s[k] - stop.s) < 3) {
@@ -518,9 +543,9 @@ export class Scenery {
             }
             continue;
           }
-          const slab = new THREE.BoxGeometry(2.8, 1.1, d + 0.15).toNonIndexed();
+          const slab = new THREE.BoxGeometry(w, 1.1, d + 0.15).toNonIndexed();
           const line = new THREE.BoxGeometry(0.2, 0.04, d + 0.15).toNonIndexed();
-          line.translate(-s * 1.05, 0.57, 0);
+          line.translate(-s * (off - PLATFORM_EDGE - 0.35), 0.57, 0);
           for (const g of [slab, line]) {
             g.rotateY(Math.atan2(dx, dz));
             g.translate(x, e.y[k] + 0.55, z);
@@ -529,21 +554,21 @@ export class Scenery {
           lines.push(line);
           // a roof over the middle of the platform, on posts, with the station's name hung under it
           if (Math.abs(e.s[k] - stop.s) < 60) {
-            const roof = new THREE.BoxGeometry(3.2, 0.18, d + 0.15).toNonIndexed();
+            const roof = new THREE.BoxGeometry(w + 0.4, 0.18, d + 0.15).toNonIndexed();
             roof.rotateY(Math.atan2(dx, dz));
             roof.translate(x + nx * 0.1, e.y[k] + 4.7, z + nz * 0.1);
             roofs.push(roof);
             // two rows of lamps under the roof, with a gap between one lamp and the next
-            for (const across of [-0.8, 0.8])
+            for (const across of [-w * 0.29, w * 0.29])
               lamps.push(new THREE.BoxGeometry(0.22, 0.07, d * 0.65).toNonIndexed().rotateY(Math.atan2(dx, dz)).translate(x + nx * (0.1 + across), e.y[k] + 4.58, z + nz * (0.1 + across)));
-            if (k % 2 === 0) posts.push(new THREE.BoxGeometry(0.18, 3.6, 0.18).toNonIndexed().translate(x + nx * 0.9, e.y[k] + 2.9, z + nz * 0.9));
+            if (k % 2 === 0) posts.push(new THREE.BoxGeometry(0.18, 3.6, 0.18).toNonIndexed().translate(x + nx * (w / 2 - 0.5), e.y[k] + 2.9, z + nz * (w / 2 - 0.5)));
           }
           if (k % 6 === 0) {
             const m = this.sign(stop.name, lineColor(e.name));
             const list = boards.get(m) ?? boards.set(m, []).get(m)!;
             // in a tunnel the wall stands between the track and the platform: the name hangs on it, on the track's side
             const inside = [k, k + 1].every((i) => e.y[i] - this.area.height(e.x[i], e.z[i]) < -6);
-            const out = inside ? 2.55 - off : 0.5;
+            const stand = Math.min(0.5, w / 2 - 0.2), out = inside ? 2.55 - off : stand;
             // two faces back to back, so that the name reads the right way round from both sides
             for (const face of inside ? [1] : [1, -1]) {
               const board = new THREE.PlaneGeometry(3.2, 1).toNonIndexed();
@@ -552,7 +577,7 @@ export class Scenery {
               list.push(board);
             }
             for (const along of inside ? [] : [-1.4, 1.4])
-              posts.push(new THREE.BoxGeometry(0.08, 2.6, 0.08).toNonIndexed().translate(x + nx * 0.5 + (dx / d) * along, e.y[k] + 2.4, z + nz * 0.5 + (dz / d) * along));
+              posts.push(new THREE.BoxGeometry(0.08, 2.6, 0.08).toNonIndexed().translate(x + nx * stand + (dx / d) * along, e.y[k] + 2.4, z + nz * stand + (dz / d) * along));
           }
         }
       }
