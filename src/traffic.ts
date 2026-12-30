@@ -13,6 +13,7 @@ const APART = 300; // between a new train and any other
 const LOOK = 200; // how far ahead a driver looks for a train
 const ONCOMING = 1; // trains kept coming the other way, on the track back, within MET of the player
 const MET = 1500;
+const LONG_EVERY = 150; // seconds at least between one Shinkansen put on the track and the next
 const WHOLE = 150000; // metres: the longest run, all of which has to be kept clear
 
 export class Traffic {
@@ -21,6 +22,8 @@ export class Traffic {
   private starts: { edge: Edge; s: number; p: Point }[] = [];
   private since = 0;
   private first = true;
+  private clock = 0;
+  private nextLong = 0; // when another Shinkansen may be put on
   private own = new Set<Edge>(); // the track the player runs on
   private back = new Map<Edge, 1 | -1>(); // the track that goes the other way, and which way along it
 
@@ -33,6 +36,7 @@ export class Traffic {
   clear() {
     while (this.trains.length) this.remove(0);
     this.first = true;
+    this.nextLong = 0;
   }
 
   /**
@@ -62,6 +66,7 @@ export class Traffic {
 
   update(dt: number, player: Train) {
     for (const t of this.trains) t.train.update(dt);
+    this.clock += dt;
     if ((this.since += dt) < 0.25 && !this.first) return;
     const past = this.since;
     this.since = 0;
@@ -95,6 +100,33 @@ export class Traffic {
     train.dispose();
   }
 
+  /**
+   * The train going past a listener, if one is near: how near (0 to 1), how fast the two go by each other (m/s), and
+   * whether it is a Shinkansen. `player` is the train the listener rides.
+   */
+  passing(at: Point, player: Train): { level: number; speed: number; long: boolean } | null {
+    const velocity = (t: Train) => {
+      const a = t.along(0, { x: 0, y: 0, z: 0 }), b = t.along(8, { x: 0, y: 0, z: 0 });
+      const d = Math.hypot(a.x - b.x, a.z - b.z) || 1;
+      return [((a.x - b.x) / d) * t.speed, ((a.z - b.z) / d) * t.speed];
+    };
+    const [vx, vz] = velocity(player), q = { x: 0, y: 0, z: 0 };
+    let best: { level: number; speed: number; long: boolean } | null = null;
+    for (const { train } of this.trains) {
+      let near = Infinity;
+      for (let d = 0; d <= train.length; d += 5) {
+        train.along(d, q);
+        if (Math.abs(q.y - at.y) < 6) near = Math.min(near, Math.hypot(q.x - at.x, q.z - at.z));
+      }
+      const level = Math.min(1, (16 - near) / 10);
+      if (level <= 0 || (best && level <= best.level)) continue;
+      const [ox, oz] = velocity(train), speed = Math.hypot(vx - ox, vz - oz);
+      // two running together make no rush of passing
+      if (speed > 4) best = { level, speed, long: train.shinkansen };
+    }
+    return best;
+  }
+
   /** Metres of clear track ahead of a train, going the straight way. */
   private room(train: Train, body: { train: Train; points: Point[] }[]) {
     const spot = { ...train.spot }, p = { x: 0, y: 0, z: 0 };
@@ -119,12 +151,15 @@ export class Traffic {
     if (body.some((b) => b.points.some((q) => Math.hypot(q.x - start.p.x, q.z - start.p.z) < (b === body[0] || !this.first ? APART : 150)))) return;
     const spot: Spot = { edge: start.edge, s: start.s, dir: this.back.get(start.edge) ?? this.keepLeft(start.edge, start.s) };
     if (this.meets(spot)) return;
+    // they close so fast that they are met far too often unless held back: one at a time, and not soon after the last
+    if (start.edge.shinkansen && (this.clock < this.nextLong || this.trains.some((t) => t.train.shinkansen))) return;
     // there must be track for the whole train behind its front
     if (!this.track.advance({ ...spot, dir: spot.dir === 1 ? -1 : 1 }, start.edge.tram ? 20 : start.edge.shinkansen ? 420 : 170)) return;
     const train = new Train(this.track, spot);
     train.auto = true;
     train.speed = 12;
     if (start.edge.shinkansen) train.cruise = 160 / 3.6;
+    if (start.edge.shinkansen) this.nextLong = this.clock + LONG_EVERY;
     this.trains.push({ train, stood: 0 });
     this.group.add(train.group);
     const points: Point[] = [];

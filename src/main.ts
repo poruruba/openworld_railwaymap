@@ -368,7 +368,9 @@ async function main() {
     train.update(dt);
     const front = train.along(0, { x: 0, y: 0, z: 0 });
     env.sheltered = area.height(front.x, front.z) - front.y > 6;
-    sound.update(dt, train.speed, train.notch, env.sheltered, env.rain);
+    // the other trains are heard from the eye when it is on board, and from the front of the train otherwise
+    const ear = view <= 1 || windowSide() ? camera.position : front;
+    sound.update(dt, train.speed, train.notch, env.sheltered, env.rain, traffic.passing(ear, train));
     if (shuttle && train.leaving === dest) {
       // over to the track that goes back, as a train does at the end of its run
       const there = dest;
