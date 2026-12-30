@@ -169,6 +169,21 @@ export class Scenery {
     return hit;
   }
 
+  /**
+   * How far out on one side a wall across the line at a sample may reach, up to `reach`, without standing where a train
+   * on another track runs: the wall's foot and top are `from` and `to` metres above this rail.
+   */
+  private clearTo(e: Edge, k: number, [nx, nz]: number[], side: number, reach: number, from: number, to: number) {
+    let out = reach;
+    this.around(e.x[k], e.z[k], reach + 6, ({ e: o, k: j }) => {
+      const dy = o.y[j] - e.y[k];
+      if (o === e || dy + 4.3 < from || dy + 0.3 > to) return;
+      const dx = o.x[j] - e.x[k], dz = o.z[j] - e.z[k], across = (dx * nx + dz * nz) * side;
+      if (across > 0.5 && Math.abs(dz * nx - dx * nz) <= 3) out = Math.min(out, across - 1.9);
+    });
+    return out;
+  }
+
   /** Whether a pier at a sample would stand on a track running underneath. */
   private overTrack(e: Edge, k: number) {
     let hit = false;
@@ -407,6 +422,25 @@ export class Scenery {
           steel.push(ribbon(side(c + 0.035, 0), side(c - 0.035, 0), v), ribbon(side(c + 0.035, 0), side(c + 0.06, -0.16), v), ribbon(side(c - 0.035, 0), side(c - 0.06, -0.16), v));
         }
         const raised = (i: number) => clear[i] > 1.6 || clear[i + 1] > 1.6;
+        // track a little off the ground, too low for piers: walls close what would be seen under it
+        const low = (i: number) => (clear[i] > 0.8 || clear[i + 1] > 0.8) && clear[i] <= 2.4 && clear[i + 1] <= 2.4;
+        if (!e.street && ids.some((_k, i) => i + 1 < ids.length && low(i))) {
+          for (const s of [1, -1]) {
+            const next = ids.map((k, i) => this.beside(e, k, normal[i], s));
+            // out to the edge, or half way to a track alongside
+            const off = ids.map((_k, i) => s * (next[i] ? next[i] / 2 + 0.05 : 2.3));
+            const line = (y: (k: number, x: number, z: number) => number) => ids.flatMap((k, i) => {
+              const x = e.x[k] + normal[i][0] * off[i], z = e.z[k] + normal[i][1] * off[i];
+              return [x, y(k, x, z), z];
+            });
+            // the shoulder, level with the underside of the ballast
+            deck.push(ribbon(side(0, -0.34), line((k) => e.y[k] - 0.34), v, (i) => low(i) && !raised(i)));
+            // and the wall, from the shoulder, or from under the deck where there is one
+            const from = line((k) => e.y[k] - (e.y[k] - this.area.height(e.x[k], e.z[k]) > 1.6 ? 1.6 : 0.34));
+            const to = line((k, x, z) => Math.min(e.y[k] - 1.6, this.footing(x, z)));
+            deck.push(ribbon(from, to, v, (i) => low(i) && !(next[i] && next[i + 1]) && !this.inTheWay(e, ids[i], normal[i], s) && !this.inTheWay(e, ids[i + 1], normal[i + 1], s)));
+          }
+        }
         if (ids.some((_k, i) => clear[i] > 1.6)) {
           // tracks side by side share one deck: it is widened to meet the neighbour's, and walled only on the outside
           const next = [1, -1].map((s) => ids.map((k, i) => this.beside(e, k, normal[i], s)));
@@ -415,7 +449,7 @@ export class Scenery {
             return [e.x[k] + normal[i][0] * off, e.y[k] + dy, e.z[k] + normal[i][1] * off];
           });
           for (const dy of [-0.4, -1.6]) deck.push(ribbon(edgeOf(0, 1, dy), edgeOf(1, -1, dy), v, raised));
-          [1, -1].forEach((s, j) => deck.push(ribbon(side(s * 2.3, 0.3), side(s * 2.3, -1.6), v, (i) => raised(i) && !(next[j][i] && next[j][i + 1]) && !this.inTheWay(e, ids[i], normal[i], s) && !this.inTheWay(e, ids[i + 1], normal[i + 1], s))));
+          [1, -1].forEach((s, j) => deck.push(ribbon(side(s * 2.3, e.shinkansen ? 0.6 : 0.3), side(s * 2.3, -1.6), v, (i) => raised(i) && !(next[j][i] && next[j][i + 1]) && !this.inTheWay(e, ids[i], normal[i], s) && !this.inTheWay(e, ids[i + 1], normal[i + 1], s))));
           ids.forEach((k, i) => {
             if (k % 5 !== 0 || clear[i] <= 2.4 || this.overTrack(e, k)) return;
             // from under the deck down into the ground as it is drawn, which by a river or a cutting is below the land's own height
@@ -446,8 +480,12 @@ export class Scenery {
             const at = (off: number, dy: number) => [e.x[k] + normal[i][0] * off, e.y[k] + dy, e.z[k] + normal[i][1] * off];
             deck.push(ribbon([...at(x0, y0), ...at(x0, y1)], [...at(x1, y0), ...at(x1, y1)], [0, 1]));
           };
-          quad(-2.6, 2.6, 4.9, 7.2);
-          for (const s of [-1, 1]) if (!this.inTheWay(e, k, normal[i], s) && !this.beside(e, k, normal[i], s)) quad(s * 2.6, s * 6, -0.4, 7.2);
+          const [left, right] = [-1, 1].map((s) => Math.max(0, this.clearTo(e, k, normal[i], s, 2.6, 4.9, 7.2)));
+          quad(-left, right, 4.9, 7.2);
+          for (const s of [-1, 1]) {
+            const out = this.clearTo(e, k, normal[i], s, 6, -0.4, 7.2);
+            if (out > 2.7 && !this.inTheWay(e, k, normal[i], s) && !this.beside(e, k, normal[i], s)) quad(s * 2.6, s * out, -0.4, 7.2);
+          }
         });
       }
     }
