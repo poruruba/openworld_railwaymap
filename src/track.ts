@@ -569,7 +569,7 @@ export class Track {
   /** The next calling point ahead within `reach` metres, going the straight way. */
   nextStop(spot: Spot, reach = 6000, skip = ''): { name: string; distance: number } | null {
     const at = { ...spot };
-    for (let gone = 0, hops = 0; gone < reach && hops < 400; hops++) {
+    for (let gone = 0, hops = 0; gone < reach && hops < 3000; hops++) {
       let best: { name: string; distance: number } | null = null;
       for (const q of at.edge.stops) {
         const d = (q.s - at.s) * at.dir;

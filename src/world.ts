@@ -132,19 +132,34 @@ export async function loadArea(): Promise<{ area: Area; network: Network; roadNe
 
   // ---------------- the ground: where no cell is loaded, as at the edge of the nearest one
   const n = Math.round((2 * half) / GROUND) + 1, grid = new Int16Array(n * n);
-  const dems = new Map(loaded.map((l) => [l.c.key, l.dem]));
+  // by number, not by the "i_j" name: making a string for every point of the ground is slow
+  const dems = new Map(loaded.map((l) => [l.c.i * 100000 + l.c.j, l.dem]));
+  // Looking through every cell for the nearest, point by point, takes too long on a long way. So for each square of
+  // BLOCK points a side, keep only the cells that can be the nearest to some point in it.
+  const BLOCK = 50, blocks = Math.ceil(n / BLOCK), reach = BLOCK * GROUND * Math.SQRT1_2; // from its middle to a corner
+  const nearest: (typeof cells)[] = [];
+  const candidates = (row: number, col: number) => {
+    const r = Math.floor(row / BLOCK), q = Math.floor(col / BLOCK);
+    let list = nearest[r * blocks + q];
+    if (!list) {
+      const mx = -half + (q + 0.5) * BLOCK * GROUND, mz = -half + (r + 0.5) * BLOCK * GROUND;
+      const far = cells.map((c) => Math.hypot(c.cx - mx, c.cz - mz)), limit = far.reduce((a, b) => Math.min(a, b)) + 2 * reach;
+      list = nearest[r * blocks + q] = cells.filter((_c, i) => far[i] <= limit);
+    }
+    return list;
+  };
   for (let row = 0; row < n; row++) {
     const pz = -half + row * GROUND, pa = lat - pz / M_LAT;
     for (let col = 0; col < n; col++) {
       const px = -half + col * GROUND, po = lon + px / mlon;
-      let a = pa, o = po, i = Math.floor(a / CLAT), j = Math.floor(o / CLON), dem = dems.get(`${i}_${j}`);
+      let a = pa, o = po, i = Math.floor(a / CLAT), j = Math.floor(o / CLON), dem = dems.get(i * 100000 + j);
       if (!dem) {
         let best = cells[0], far = 1e12;
-        for (const c of cells) {
+        for (const c of candidates(row, col)) {
           const d = (c.cx - px) ** 2 + (c.cz - pz) ** 2;
           if (d < far) (far = d), (best = c);
         }
-        (i = best.i), (j = best.j), (dem = dems.get(best.key)!);
+        (i = best.i), (j = best.j), (dem = dems.get(best.i * 100000 + best.j)!);
         a = Math.max(i * CLAT, Math.min((i + 1) * CLAT, a));
         o = Math.max(j * CLON, Math.min((j + 1) * CLON, o));
       }
@@ -156,7 +171,7 @@ export async function loadArea(): Promise<{ area: Area; network: Network; roadNe
   const aim = start.aim ? { x: x(start.aim[1]), z: z(start.aim[0]) } : undefined;
   const area = new Area(lat, lon, half, GROUND, n, grid, start.name, start.toward, aim, start.line);
 
-  area.covers = (px, pz) => dems.has(`${Math.floor((lat - pz / M_LAT) / CLAT)}_${Math.floor((lon + px / mlon) / CLON)}`);
+  area.covers = (px, pz) => dems.has(Math.floor((lat - pz / M_LAT) / CLAT) * 100000 + Math.floor((lon + px / mlon) / CLON));
 
   // ---------------- a way that runs through several cells is in each of them: take it once
   const once = <T extends Way>(pick: (d: CellData) => T[]) => [...new Map(loaded.flatMap((l) => pick(l.data).map((w) => [w.id, w] as const))).values()];

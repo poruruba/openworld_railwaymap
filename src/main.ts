@@ -211,7 +211,7 @@ async function main() {
       const stop = stops.get(name)!, p = track.point(stop.edge, stop.s, at);
       return Math.hypot(p.x - here.x, p.z - here.z) < 150;
     });
-    const leads = (from: Spot) => section!.some((name) => reaches(from, name, 20000));
+    const leads = (from: Spot) => section!.some((name) => reaches(from, name, 150000));
     return near || (leads(middle) && leads({ ...middle, dir: middle.dir === 1 ? -1 : 1 }));
   };
   let hush = 0;
@@ -357,7 +357,8 @@ async function main() {
     $('mode').textContent = train.auto ? (shuttle ? '自動運転（往復）' : '自動運転') : '手動運転';
     $('mode').classList.toggle('on', train.auto);
     $('clock').textContent = `${env.clock}　${WEATHER_LABEL[env.weather]}`;
-    const next = track.nextStop(train.middle, 30000, train.leftBehind);
+    // far enough for the longest run between stations: the Shinkansen goes 50 km and more without one
+    const next = track.nextStop(train.middle, 150000, train.leftBehind);
     const d = next ? Math.round(next.distance) : 0; // to where the middle of the train is at the mark
     $('next').innerHTML = next ? `次は <b>${next.name}</b>　${d > 1000 ? (d / 1000).toFixed(1) + ' km' : Math.max(0, d) + ' m'}${Math.abs(d) < 6 && train.speed < 0.2 ? '　停車位置ぴったり' : ''}` : 'この先に駅はありません';
   };
