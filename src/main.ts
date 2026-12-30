@@ -323,7 +323,8 @@ async function main() {
       train.along(Math.min(train.length, 30), a);
       camera.lookAt(a.x, a.y + 2, a.z);
     } else {
-      train.along(train.length / 2, a);
+      // about the middle of the fourth car from the head, or of the last one of a shorter train
+      train.along((train.length / train.cars.length) * (Math.min(4, train.cars.length) - 0.5), a);
       const c = Math.cos(orbit.pitch) * orbit.far;
       const x = a.x + Math.sin(orbit.yaw) * c, z = a.z + Math.cos(orbit.yaw) * c;
       camera.position.set(x, Math.max(a.y + Math.sin(orbit.pitch) * orbit.far + 4, scenery.ground(x, z) + 3), z);
