@@ -394,6 +394,7 @@ export class Scenery {
     const bed: THREE.BufferGeometry[] = [], steel: THREE.BufferGeometry[] = [], deck: THREE.BufferGeometry[] = [];
     const tunnelWall: THREE.BufferGeometry[] = [], tunnelRoof: THREE.BufferGeometry[] = [], tunnelFloor: THREE.BufferGeometry[] = [];
     const darkWall: THREE.BufferGeometry[] = [], darkRoof: THREE.BufferGeometry[] = [], darkFloor: THREE.BufferGeometry[] = [], darkBed: THREE.BufferGeometry[] = [];
+    const longBed: THREE.BufferGeometry[] = [], darkLongBed: THREE.BufferGeometry[] = [];
     for (const [e, ks] of runs) {
       for (let from = 0; from < ks.length; ) {
         let to = from;
@@ -414,8 +415,8 @@ export class Scenery {
         const far = ids.map((k) => this.halts.every((h) => Math.hypot(h.x - e.x[k], h.z - e.z[k]) > 160));
         const lit = (i: number) => under(i) && !far[i], dark = (i: number) => under(i) && far[i];
         if (!e.street) {
-          bed.push(ribbon(side(1.7, -0.3), side(-1.7, -0.3), v, (i) => !dark(i)));
-          darkBed.push(ribbon(side(1.7, -0.3), side(-1.7, -0.3), v, dark));
+          (e.shinkansen ? longBed : bed).push(ribbon(side(1.7, -0.3), side(-1.7, -0.3), v, (i) => !dark(i)));
+          (e.shinkansen ? darkLongBed : darkBed).push(ribbon(side(1.7, -0.3), side(-1.7, -0.3), v, dark));
         }
         for (const s of [-1, 1]) {
           const c = (s * (e.shinkansen ? STANDARD_GAUGE : GAUGE)) / 2;
@@ -489,7 +490,7 @@ export class Scenery {
         });
       }
     }
-    for (const [parts, m, shadow] of [[bed, this.mat.bed, false], [steel, this.mat.steel, false], [deck, this.mat.deck, true], [tunnelWall, this.mat.tunnelWall, false], [tunnelRoof, this.mat.tunnelRoof, false], [tunnelFloor, this.mat.tunnelFloor, false], [darkWall, this.mat.darkWall, false], [darkRoof, this.mat.darkRoof, false], [darkFloor, this.mat.darkFloor, false], [darkBed, this.mat.darkBed, false]] as const) {
+    for (const [parts, m, shadow] of [[bed, this.mat.bed, false], [steel, this.mat.steel, false], [deck, this.mat.deck, true], [tunnelWall, this.mat.tunnelWall, false], [tunnelRoof, this.mat.tunnelRoof, false], [tunnelFloor, this.mat.tunnelFloor, false], [darkWall, this.mat.darkWall, false], [darkRoof, this.mat.darkRoof, false], [darkFloor, this.mat.darkFloor, false], [darkBed, this.mat.darkBed, false], [longBed, this.mat.longBed, false], [darkLongBed, this.mat.darkLongBed, false]] as const) {
       const drawn = parts.filter((g) => g.getAttribute('position')!.count);
       if (!drawn.length) continue;
       this.mesh(t, mergeGeometries(drawn), m, t.group, shadow);

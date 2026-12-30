@@ -13,6 +13,7 @@ const APART = 300; // between a new train and any other
 const LOOK = 200; // how far ahead a driver looks for a train
 const ONCOMING = 1; // trains kept coming the other way, on the track back, within MET of the player
 const MET = 1500;
+const WHOLE = 150000; // metres: the longest run, all of which has to be kept clear
 
 export class Traffic {
   readonly group = new THREE.Group();
@@ -40,8 +41,8 @@ export class Traffic {
    */
   keepOff(place: Spot, home: Spot | null) {
     this.own.clear();
-    for (const dir of [1, -1] as const) for (const [edge] of this.way({ ...place, dir }, 20000)) this.own.add(edge);
-    this.back = home ? this.way(home, 20000) : new Map();
+    for (const dir of [1, -1] as const) for (const [edge] of this.way({ ...place, dir }, WHOLE)) this.own.add(edge);
+    this.back = home ? this.way(home, WHOLE) : new Map();
     for (const edge of this.own) this.back.delete(edge);
     for (let i = this.trains.length - 1; i >= 0; i--) if (this.meets(this.trains[i].train.spot)) this.remove(i);
   }

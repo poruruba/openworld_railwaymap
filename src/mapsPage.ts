@@ -146,12 +146,11 @@ async function main() {
         : full ? '続けて駅をクリックすると、そこが行き先になり、前の駅は経由駅になります。選んだ駅をもう一度クリックすると外れます。' : ready() ? 'ここから走れます。行き先の駅も選べます。' : '行き先の駅をクリックしてください。';
     let text = chosen.map((s) => s.name).join(' → ');
     if (full && route) text += `\n${route.names.join('、') || '線路'}　約${route.km.toFixed(1)}km\n${need ? `線路沿いの未取得 ${need} マス` : '取得済み'}`;
-    else if (full) text += lacking.length ? `\n間の線路が未取得です（大きいマス ${lacking.length} 個）。` : '\n線路でつながる経路が見つかりません。間の大きいマスを増やしてください。';
+    else if (full) text += lacking.length ? `\n間の線路が未取得です（大きいマス ${lacking.length} 個）。間のマス目をクリックして取得してください。` : '\n線路でつながる経路が見つかりません。間の大きいマスを増やしてください。';
     if (need > MAX_CELLS) text += `\n離れすぎです。${MAX_CELLS}マスまでになるように選んでください。`;
     $('pair').textContent = text;
-    $('lines').hidden = !full || !lacking.length;
     $('get').hidden = !need || need > MAX_CELLS;
-    $<HTMLButtonElement>('get').disabled = $<HTMLButtonElement>('lines').disabled = busy;
+    $<HTMLButtonElement>('get').disabled = busy;
     $('run').hidden = !ready() || (full && (!route || need > 0));
     $('clear').hidden = !chosen.length;
     $('busy').hidden = !busy;
@@ -306,7 +305,7 @@ async function main() {
     } else {
       const lat = latOf(view.y + (py - canvas.clientHeight / 2) / size()), lon = lonOf(view.x + (px - canvas.clientWidth / 2) / size());
       const key = `${Math.floor(lat / DLAT)}_${Math.floor(lon / DLON)}`;
-      if (!cells.has(key) && !busy && canDownload() && confirm('このマス（約20km四方）の駅名と路線をダウンロードしますか？')) void ask({ cell: key });
+      if (!cells.get(key)?.names && !busy && canDownload() && confirm('このマス（約20km四方）の駅名と路線をダウンロードしますか？')) void ask({ cell: key });
     }
     panel();
     redraw();
@@ -392,15 +391,6 @@ async function main() {
   };
   $('get').onclick = () => {
     if (canDownload()) void ask({ cells: wanted });
-  };
-  // the squares between the stations, one after another; a failure stops the run of them
-  $('lines').onclick = async () => {
-    if (!canDownload() || !confirm(`間の大きいマス ${lacking.length} 個の駅名と路線をダウンロードしますか？`)) return;
-    for (const key of [...lacking]) {
-      cells.delete(key);
-      await ask({ cell: key });
-      if (!cells.get(key)?.names) break;
-    }
   };
   $('run').onclick = () => {
     const a = chosen[0], b = chosen.length > 1 ? chosen[chosen.length - 1] : undefined;
