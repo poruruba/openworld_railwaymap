@@ -288,9 +288,15 @@ export class Scenery {
   /** Below the drawn ground at a place: under the lowest corner of the square of the ground mesh it lies in. */
   private footing(x: number, z: number) {
     const [tx, ty] = this.area.tileAt(x, z), b = this.area.tileBounds(tx, ty), w = (b.x1 - b.x0) / GRID, d = (b.z1 - b.z0) / GRID;
+    // one answer for each square of the mesh, asked for again and again: kept
+    const square = `${tx},${ty},${Math.floor((x - b.x0) / w)},${Math.floor((z - b.z0) / d)}`, known = this.feet.get(square);
+    if (known !== undefined) return known;
     const x0 = b.x0 + Math.floor((x - b.x0) / w) * w, z0 = b.z0 + Math.floor((z - b.z0) / d) * d;
-    return Math.min(this.ground(x0, z0), this.ground(x0 + w, z0), this.ground(x0, z0 + d), this.ground(x0 + w, z0 + d)) - 0.5;
+    const low = Math.min(this.ground(x0, z0), this.ground(x0 + w, z0), this.ground(x0, z0 + d), this.ground(x0 + w, z0 + d)) - 0.5;
+    this.feet.set(square, low);
+    return low;
   }
+  private feet = new Map<string, number>();
 
   /** Terrain and track. */
   private land(t: Tile) {
@@ -649,11 +655,19 @@ export class Scenery {
       made++;
       color.setHex(TINTS[Math.abs(Math.round(cx * 7 + cz * 13)) % TINTS.length]);
       const floors = Math.max(1, Math.round((top - base) / 3.2));
+      // the walls reach down to the ground as it is drawn, which by the track or on a slope is below the land's own
+      // height: looked for round the outline every few metres
+      let foot = base;
+      for (let i = 0; i < n; i++) {
+        const j = (i + 1) % n, len = Math.hypot(p[j * 2] - p[i * 2], p[j * 2 + 1] - p[i * 2 + 1]);
+        for (let q = 0; q < len; q += 8) foot = Math.min(foot, this.footing(p[i * 2] + ((p[j * 2] - p[i * 2]) * q) / len, p[i * 2 + 1] + ((p[j * 2 + 1] - p[i * 2 + 1]) * q) / len));
+      }
       for (let i = 0; i < n; i++) {
         const j = (i + 1) % n, ax = p[i * 2], az = p[i * 2 + 1], bx = p[j * 2], bz = p[j * 2 + 1], len = Math.hypot(bx - ax, bz - az);
         if (len < 0.1) continue;
         const nx = (bz - az) / len, nz = -(bx - ax) / len, u = Math.max(1, Math.round(len / 3.2)) / 8, v = floors / 8;
-        for (const [x, y, z, s, w] of [[bx, base, bz, 0, 0], [ax, base, az, u, 0], [ax, top, az, u, v], [bx, base, bz, 0, 0], [ax, top, az, u, v], [bx, top, bz, 0, v]]) {
+        const sunk = (-v * (base - foot)) / (top - base); // the windows carry on at the same size below
+        for (const [x, y, z, s, w] of [[bx, foot, bz, 0, sunk], [ax, foot, az, u, sunk], [ax, top, az, u, v], [bx, foot, bz, 0, sunk], [ax, top, az, u, v], [bx, top, bz, 0, v]]) {
           wall.pos.push(x, y, z);
           wall.nrm.push(nx, 0, nz);
           wall.uv.push(s, w);

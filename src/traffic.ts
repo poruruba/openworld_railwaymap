@@ -7,12 +7,12 @@ import * as THREE from './engine';
 import type { Edge, Point, Spot, Track } from './track';
 import { Train } from './train';
 
-const COUNT = 8;
+const COUNT = 4;
 const NEAR = 250, FAR = 1800, GONE = 2500; // metres from the player: where trains appear, and where they are dropped
 const APART = 300; // between a new train and any other
 const LOOK = 200; // how far ahead a driver looks for a train
-const ONCOMING = 2; // trains kept coming the other way, on the track back, within MET of the player
-const MET = 900;
+const ONCOMING = 1; // trains kept coming the other way, on the track back, within MET of the player
+const MET = 1500;
 
 export class Traffic {
   readonly group = new THREE.Group();

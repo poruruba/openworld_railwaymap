@@ -203,6 +203,19 @@ export class Track {
     });
     const sample = (i: number, s: number) => id[i][Math.round((Math.max(0, Math.min(this.edges[i].length, s)) / this.edges[i].length) * (id[i].length - 1))];
 
+    // the tracks of one line at a station: the calling points of one name, on one layer, side by side
+    const halts = new Map<string, { i: number; s: number; x: number; z: number }[][]>();
+    this.edges.forEach((e, i) => {
+      if (flags(i) & TUNNEL) return;
+      for (const q of e.stops) {
+        const p = this.point(e, q.s, { x: 0, y: 0, z: 0 }), here = { i, s: q.s, x: p.x, z: p.z }, key = `${q.name}|${e.name}|${e.level}`;
+        const groups = halts.get(key) ?? halts.set(key, []).get(key)!;
+        const group = groups.find((g) => g.some((o) => Math.hypot(o.x - here.x, o.z - here.z) < 40));
+        if (group) group.push(here);
+        else groups.push([here]);
+      }
+    });
+
     let y = like.slice(), next = new Float32Array(count);
     const weight = new Float32Array(count);
     for (let pass = 0; pass < 3; pass++) {
@@ -236,6 +249,13 @@ export class Track {
         if (y[u] - y[d] >= APART - 0.3) continue;
         if (this.edges[b].level < 0) hi[d] = Math.min(hi[d], y[u] - APART);
         else lo[u] = Math.max(lo[u], y[d] + APART);
+      }
+      // and the tracks side by side at a station stand level: the lower ones come up to the highest
+      for (const group of [...halts.values()].flat()) {
+        const at = group.map((q) => y[sample(q.i, q.s)]), top = Math.max(...at), step = top - Math.min(...at);
+        if (step < 0.3 || step > 5.5) continue; // more than that is one floor above another
+        for (const q of group)
+          for (let k = 0; k < id[q.i].length; k++) if (Math.abs(this.edges[q.i].s[k] - q.s) < PLATFORM_HALF) lo[id[q.i][k]] = Math.max(lo[id[q.i][k]], top);
       }
     }
     this.edges.forEach((e, i) => {
