@@ -5,6 +5,7 @@
 import * as THREE from './engine';
 import { createRenderer } from './engine';
 import type { Area } from './area';
+import { Depot } from './depot';
 import type { Edits } from './edits';
 import { Environment } from './environment';
 import { Scenery } from './scenery';
@@ -27,6 +28,7 @@ export interface Look {
 export class Preview {
   private made: Promise<{ renderer: Awaited<ReturnType<typeof createRenderer>>; scene: THREE.Scene; env: Environment; mat: Materials }> | null = null;
   private scenery: Scenery | null = null;
+  private depot: Depot | null = null;
   private marks = new THREE.Group();
   private target = new THREE.Vector3();
   private side = 0;
@@ -93,6 +95,8 @@ export class Preview {
     this.drop();
     const scenery = (this.scenery = new Scenery(look.area, look.track, mat, look.edits));
     scene.add(scenery.group);
+    const depot = (this.depot = new Depot(look.track, look.area));
+    scene.add(depot.group);
     const pin = new THREE.BoxGeometry(1.6, 1.6, 1.6), paint = new THREE.MeshBasicMaterial({ color: 0x3df0ff });
     for (const [x, y, z] of look.marks) {
       const m = new THREE.Mesh(pin, paint);
@@ -119,6 +123,7 @@ export class Preview {
       camera.position.set(this.target.x + x * d, this.target.y + d, this.target.z + z * d);
       camera.lookAt(this.target.x, this.target.y, this.target.z);
       scenery.update(dt, this.target);
+      depot.update(dt, this.target);
       if (env.weather !== 'clear') env.setWeather('clear');
       env.update(dt, this.target, camera);
       renderer.render(scene, camera);
@@ -135,6 +140,9 @@ export class Preview {
     if (this.scenery) this.scenery.group.parent?.remove(this.scenery.group);
     this.scenery?.dispose();
     this.scenery = null;
+    if (this.depot) this.depot.group.parent?.remove(this.depot.group);
+    this.depot?.dispose();
+    this.depot = null;
     for (const m of [...this.marks.children]) this.marks.remove(m);
   }
 

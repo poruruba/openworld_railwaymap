@@ -3,6 +3,7 @@ import { createRenderer } from './engine';
 import { chosenStart, currentStart } from './cells';
 import { Sound } from './sound';
 import { trainCars, trainColor } from './color';
+import { Depot } from './depot';
 import { Fuji } from './fuji';
 import { loadArea } from './world';
 import { loadEdits, toLocal } from './edits';
@@ -37,6 +38,8 @@ async function main() {
   scene.add(scenery.group);
   const traffic = new Traffic(track);
   scene.add(traffic.group);
+  const depot = new Depot(track, area);
+  scene.add(depot.group);
   const resize = () => {
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
     renderer.setSize(window.innerWidth, window.innerHeight, false);
@@ -345,6 +348,7 @@ async function main() {
     $('cab').toggleAttribute('hidden', view !== 1); // the window frame and desk, from the driver's seat
     aim();
     scenery.update(dt, camera.position);
+    depot.update(dt, camera.position);
     env.update(dt, camera.position, camera);
     fuji.update(train.cars[0].position, camera, env);
     env.sun.target.position.y = train.cars[0].position.y;
@@ -360,7 +364,7 @@ async function main() {
   };
   requestAnimationFrame(frame);
   $('load').remove();
-  (window as any).__rail = { track, traffic, scenery, env, camera, setView, setAuto, get train() { return train; } };
+  (window as any).__rail = { track, traffic, depot, scenery, env, camera, setView, setAuto, get train() { return train; } };
 }
 
 main().catch((err) => ($('load').textContent = String(err.message ?? err)));
