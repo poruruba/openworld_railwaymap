@@ -19,9 +19,9 @@ function saveEdits(): Plugin {
     });
     req.on('end', () => {
       try {
-        const { rail, road, removed } = JSON.parse(body);
-        if (![rail, road, removed].every(Array.isArray)) return answer(400);
-        for (const file of files) writeFileSync(file, JSON.stringify({ rail, road, removed }, null, 1));
+        const { rail, road, removed, cuts = [] } = JSON.parse(body);
+        if (![rail, road, removed, cuts].every(Array.isArray)) return answer(400);
+        for (const file of files) writeFileSync(file, JSON.stringify({ rail, road, removed, cuts }, null, 1));
         answer(204);
       } catch {
         answer(400);

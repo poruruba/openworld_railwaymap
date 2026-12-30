@@ -20,6 +20,12 @@
       #legend b { display: inline-block; width: 18px; height: 4px; vertical-align: middle; margin: 0 4px 0 10px; }
       #status { left: 50%; bottom: 12px; transform: translateX(-50%); white-space: nowrap; }
       #status:empty { display: none; }
+      #preview { position: fixed; inset: 0; z-index: 1; background: #10141c; }
+      #previewCanvas { cursor: grab; }
+      #turns { left: 50%; top: 12px; transform: translateX(-50%); display: flex; gap: 8px; align-items: center; white-space: nowrap; }
+      #sideName { display: inline-block; min-width: 4em; text-align: center; font-weight: 700; }
+      #previewHelp { left: 12px; bottom: 12px; font-size: 12px; }
+      #previewWait { left: 50%; top: 50%; transform: translate(-50%, -50%); white-space: nowrap; }
       [hidden] { display: none !important; }
     </style>
   </head>
@@ -28,7 +34,9 @@
     <div class="box" id="bar">
       <button id="back">← 走行画面</button>
       <button id="modeHeight" class="on">高さを指定</button>
+      <button id="modeCut">区切る</button>
       <button id="modeRemove">建物を消す</button>
+      <button id="look">3Dで見る</button>
       <button id="undo" disabled>元に戻す</button>
       <button id="save" disabled>保存</button>
     </div>
@@ -37,15 +45,21 @@
       <div id="choose" hidden>
         <b id="what"></b>
         <div class="row">
-          長さ
-          <select id="length">
-            <option value="30">30m</option>
-            <option value="100" selected>100m</option>
-            <option value="300">300m</option>
-            <option value="1000">1km</option>
-            <option value="3000">3km</option>
-          </select>
           <label id="wideBox"><input type="checkbox" id="wide" checked /> 並ぶ線路も</label>
+          <label id="wideRoadBox"><input type="checkbox" id="wideRoad" /> 並ぶ道も</label>
+        </div>
+        <div class="row">
+          高架の高さ
+          <select id="height">
+            <option value="" id="usual">標準</option>
+            <option value="4">4m</option>
+            <option value="6">6m</option>
+            <option value="8">8m</option>
+            <option value="10">10m</option>
+            <option value="12">12m</option>
+            <option value="15">15m</option>
+            <option value="20">20m</option>
+          </select>
         </div>
         <div class="row" id="railKinds">
           <button data-rail="ground">地上</button>
@@ -57,14 +71,26 @@
           <button data-road="raised">高架</button>
         </div>
       </div>
-      <div>指定した内容</div>
+      <div id="listTitle">指定した内容</div>
       <ul id="list"></ul>
     </div>
     <div class="box" id="legend">
       線路:<b style="background:#e6e9ee"></b>地上<b style="background:#ffab3d"></b>高架<b style="background:#b47cff"></b>トンネル<br />
+      道路の高架:<b style="background:#8a6a3d"></b>地図のまま<b style="background:#e05fa0"></b>指定したもの<br />
       ドラッグで移動、ホイールで拡大縮小。建物と道路は拡大すると表示します。
     </div>
     <div class="box" id="status">読み込み中…</div>
+    <div id="preview" hidden>
+      <canvas id="previewCanvas"></canvas>
+      <div class="box" id="turns">
+        <button id="turnLeft">◀</button>
+        <span id="sideName">南から</span>
+        <button id="turnRight">▶</button>
+        <button id="previewClose">閉じる（編集に戻る）</button>
+      </div>
+      <div class="box" id="previewHelp">ドラッグで移動、ホイールで拡大縮小、← → で向きを変える、Esc で閉じる。水色の印が選んだ区間です。</div>
+      <div class="box" id="previewWait">生成中です。少々お待ちください</div>
+    </div>
     <script type="module" src="/src/editor.ts"></script>
   </body>
 </html>

@@ -5,7 +5,7 @@
 import * as THREE from './engine';
 import { mergeGeometries } from './engine';
 import type { Area } from './area';
-import { noEdits, roadRaise, toLocal, type Edits, type RoadEdit } from './edits';
+import { localRoad, noEdits, roadRaise, toLocal, type Edits } from './edits';
 import { PLATFORM_HALF, type Edge, type Track } from './track';
 import { canvasTexture, type Materials } from './textures';
 import { lineColor } from './train';
@@ -64,15 +64,12 @@ export class Scenery {
   private signs = new Map<string, THREE.Material>(); // one picture for each station and line colour
 
   private removed: [number, number][];
-  private roadEdits: { x: number; z: number; e: RoadEdit }[];
+  private roadEdits: ReturnType<typeof localRoad>[];
   private halts: { x: number; z: number }[]; // where trains call
 
   constructor(private area: Area, private track: Track, private mat: Materials, edits: Edits = noEdits()) {
     this.removed = edits.removed.map((p) => toLocal(area, p));
-    this.roadEdits = edits.road.map((e) => {
-      const [x, z] = toLocal(area, e.at);
-      return { x, z, e };
-    });
+    this.roadEdits = edits.road.map((e) => localRoad(area, e));
     this.halts = track.edges.flatMap((e) => e.stops.map((q) => track.point(e, q.s, { x: 0, y: 0, z: 0 })));
     for (const e of track.edges)
       for (let k = 0; k < e.x.length; k++) {
@@ -186,6 +183,17 @@ export class Scenery {
     return hit;
   }
 
+  /** Whether pieces of the town are still waiting to be built. */
+  get busy() {
+    return this.queue.length > 0;
+  }
+
+  /** Let go of everything that was built. */
+  dispose() {
+    for (const [key, t] of this.tiles) this.drop(key, t);
+    this.queue = [];
+  }
+
   update(dt: number, camera: THREE.Vector3) {
     this.sincePlan += dt;
     // one piece of building work a frame, so that nothing stutters
@@ -297,6 +305,18 @@ export class Scenery {
     return low;
   }
   private feet = new Map<string, number>();
+
+  /** How low a wall from a to b may reach: over a tunnel, only to its roof. */
+  private overRoof(ax: number, az: number, bx: number, bz: number) {
+    const dx = bx - ax, dz = bz - az, l2 = dx * dx + dz * dz || 1;
+    let low = -Infinity;
+    this.around((ax + bx) / 2, (az + bz) / 2, Math.sqrt(l2) / 2 + 3.5, ({ e, k }) => {
+      if (e.y[k] - this.area.height(e.x[k], e.z[k]) >= -6) return; // not drawn as a tunnel here
+      const u = Math.max(0, Math.min(1, ((e.x[k] - ax) * dx + (e.z[k] - az) * dz) / l2));
+      if (Math.hypot(ax + dx * u - e.x[k], az + dz * u - e.z[k]) < 3.5) low = Math.max(low, e.y[k] + 5);
+    });
+    return low;
+  }
 
   /** Terrain and track. */
   private land(t: Tile) {
@@ -666,12 +686,19 @@ export class Scenery {
         const j = (i + 1) % n, ax = p[i * 2], az = p[i * 2 + 1], bx = p[j * 2], bz = p[j * 2 + 1], len = Math.hypot(bx - ax, bz - az);
         if (len < 0.1) continue;
         const nx = (bz - az) / len, nz = -(bx - ax) / len, u = Math.max(1, Math.round(len / 3.2)) / 8, v = floors / 8;
-        const sunk = (-v * (base - foot)) / (top - base); // the windows carry on at the same size below
-        for (const [x, y, z, s, w] of [[bx, foot, bz, 0, sunk], [ax, foot, az, u, sunk], [ax, top, az, u, v], [bx, foot, bz, 0, sunk], [ax, top, az, u, v], [bx, top, bz, 0, v]]) {
-          wall.pos.push(x, y, z);
-          wall.nrm.push(nx, 0, nz);
-          wall.uv.push(s, w);
-          wall.col.push(color.r, color.g, color.b);
+        // a wall that passes over a tunnel is made in short pieces, so that only those over it stop short
+        const over = this.overRoof(ax, az, bx, bz) > foot, pieces = over ? Math.ceil(len / 3) : 1;
+        for (let q = 0; q < pieces; q++) {
+          const f = q / pieces, g = (q + 1) / pieces;
+          const x0 = ax + (bx - ax) * f, z0 = az + (bz - az) * f, x1 = ax + (bx - ax) * g, z1 = az + (bz - az) * g;
+          const low = over ? Math.min(top, Math.max(foot, this.overRoof(x0, z0, x1, z1))) : foot;
+          const sunk = (-v * (base - low)) / (top - base); // the windows carry on at the same size below
+          for (const [x, y, z, s, w] of [[x1, low, z1, u * (1 - g), sunk], [x0, low, z0, u * (1 - f), sunk], [x0, top, z0, u * (1 - f), v], [x1, low, z1, u * (1 - g), sunk], [x0, top, z0, u * (1 - f), v], [x1, top, z1, u * (1 - g), v]]) {
+            wall.pos.push(x, y, z);
+            wall.nrm.push(nx, 0, nz);
+            wall.uv.push(s, w);
+            wall.col.push(color.r, color.g, color.b);
+          }
         }
       }
       const outline: THREE.Vector2[] = [];

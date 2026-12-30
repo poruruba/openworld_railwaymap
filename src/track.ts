@@ -176,7 +176,7 @@ export class Track {
     for (const edit of edits)
       for (const [e, k] of this.stretch(area, edit)) {
         const v = id[e.id][k], g = area.height(e.x[k], e.z[k]);
-        like[v] = edit.kind === 'ground' ? g : edit.kind === 'viaduct' ? g + STOREY : g - DEPTH;
+        like[v] = edit.kind === 'ground' ? g : edit.kind === 'viaduct' ? g + (edit.height ?? STOREY) : g - DEPTH;
         pull[v] = 0.6;
         lo[v] = -1e9;
         hi[v] = 1e9;
@@ -275,6 +275,44 @@ export class Track {
         if (s < score) (score = s), (best = { edge: e, k, d });
       }
     return best;
+  }
+
+  /**
+   * The stretch of line about sample k that is set as one: each way as far as a cut, a set of points or the end of the
+   * line, and no further than `reach`. Given by its middle and its length, as a rail edit holds it.
+   */
+  section(edge: Edge, k: number, cuts: [number, number][], reach = 1500) {
+    const way = (dir: 1 | -1) => {
+      const out: { x: number; z: number; edge: Edge; gone: number }[] = [];
+      for (let e = edge, i = k, d = dir, gone = 0; gone < reach; ) {
+        if (e.x[i + d] === undefined) {
+          const node = d === 1 ? e.b : e.a, next = this.at[node].find((j) => this.edges[j] !== e);
+          if (this.at[node].length !== 2 || next === undefined) break;
+          e = this.edges[next];
+          (d = e.a === node ? 1 : -1), (i = d === 1 ? 0 : e.x.length - 1);
+          continue;
+        }
+        const ax = e.x[i], az = e.z[i], bx = e.x[i + d] - ax, bz = e.z[i + d] - az, len = Math.hypot(bx, bz) || 1;
+        i += d;
+        gone += len;
+        out.push({ x: e.x[i], z: e.z[i], edge: e, gone });
+        // a cut reaches across the tracks running side by side
+        const stop = cuts.some(([cx, cz]) => {
+          const t = ((cx - ax) * bx + (cz - az) * bz) / (len * len);
+          return t > 0.01 && t <= 1.01 && Math.abs((cz - az) * bx - (cx - ax) * bz) / len < 20;
+        });
+        if (stop || (e === edge && i === k)) break;
+      }
+      return out;
+    };
+    const back = way(-1).reverse(), ahead = way(1), before = back.length ? back[0].gone : 0, after = ahead.length ? ahead[ahead.length - 1].gone : 0;
+    const all = [
+      ...back.map((p) => ({ ...p, gone: before - p.gone })),
+      { x: edge.x[k], z: edge.z[k], edge, gone: before },
+      ...ahead.map((p) => ({ ...p, gone: before + p.gone })),
+    ];
+    const half = (before + after) / 2, mid = all.reduce((a, b) => (Math.abs(b.gone - half) < Math.abs(a.gone - half) ? b : a));
+    return { x: mid.x, z: mid.z, edge: mid.edge, length: Math.ceil(2 * Math.max(mid.gone, before + after - mid.gone)) };
   }
 
   /** The samples a rail edit covers. */
