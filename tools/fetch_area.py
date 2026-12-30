@@ -268,6 +268,43 @@ def elevation(cell):
     return np.round((top * (1 - fy) + bottom * fy) * 10).astype('<i2')
 
 
+def one_way(tags):
+    """1 where a road may only be driven along its points, -1 only against them, 0 either way."""
+    value = tags.get('oneway')
+    if value == '-1':
+        return -1
+    if value in ('yes', '1', 'true'):
+        return 1
+    return int(value != 'no' and (tags.get('highway') == 'motorway' or tags.get('junction') == 'roundabout'))
+
+
+def add_oneway():
+    """Give the roads of cells saved without it their one-way direction, from what was cached or else asked again."""
+    tags = {}
+    for name in os.listdir(CACHE):
+        if name.startswith(('c_road', 'oneway_')):
+            with open(os.path.join(CACHE, name), encoding='utf-8') as f:
+                tags.update((el['id'], el.get('tags', {})) for el in json.load(f)['elements'])
+    cells = {}
+    for name in os.listdir(CELLS):
+        if name.endswith('.json') and not name.endswith('.bld.json') and name != 'index.json':
+            with open(os.path.join(CELLS, name), encoding='utf-8') as f:
+                data = json.load(f)
+            if any('o' not in way for way in data['roads']):
+                cells[name] = data
+    missing = sorted({way['id'] for data in cells.values() for way in data['roads']} - tags.keys())
+    for i in range(0, len(missing), 2000):
+        part = missing[i:i + 2000]
+        found = overpass(f'oneway_{part[0]}_{len(part)}.json', f'[out:json][timeout:180];way(id:{",".join(map(str, part))});out tags;')
+        tags.update((el['id'], el.get('tags', {})) for el in found)
+    for name, data in cells.items():
+        for way in data['roads']:
+            way['o'] = one_way(tags.get(way['id'], {}))
+        with open(os.path.join(CELLS, name), 'w', encoding='utf-8') as f:
+            json.dump(data, f, ensure_ascii=False, separators=(',', ':'))
+    print(f'完了: {len(cells)} マス（地図に無かった道路 {len(missing)} 本を問い合わせ）', flush=True)
+
+
 def bake(wanted, rail, cross, road, house):
     """Sort what was downloaded into the wanted cells and write them."""
     out = {c: {'rail': {}, 'stations': [], 'cross': {}, 'roads': {}, 'houses': {}} for c in wanted}
@@ -318,7 +355,7 @@ def bake(wanted, rail, cross, road, house):
             pass
         bridge = t.get('bridge', 'no') != 'no'
         record = {'id': el['id'], 'w': width, 'r': rank, 'u': 6 * max(1, min(3, layer_of(t, False, True))) if bridge else 0,
-                  'n': el['nodes'], 'p': flat(geometry)}
+                  'o': one_way(t), 'n': el['nodes'], 'p': flat(geometry)}
         for c in touched(geometry, wanted):
             out[c]['roads'][el['id']] = record
     for el in house:
@@ -409,6 +446,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--cells', help='cells to fetch, as I_J,I_J,...')
     ap.add_argument('--overview', metavar='I_J', help='only the lines and stations of one square of the map page')
+    ap.add_argument('--oneway', action='store_true', help='add one-way directions to cells fetched before they were kept')
     ap.add_argument('--station', help='the cells around this station')
     ap.add_argument('--near', default='35.681,139.767', help='lat,lon: which station is meant when several share the name')
     ap.add_argument('--lat', type=float)
@@ -416,6 +454,8 @@ def main():
     ap.add_argument('--km', type=float, default=4.0, help='side of the square wanted')
     args = ap.parse_args()
     os.makedirs(CACHE, exist_ok=True)
+    if args.oneway:
+        return add_oneway()
     if args.overview:
         return overview(args.overview)
     if args.cells:

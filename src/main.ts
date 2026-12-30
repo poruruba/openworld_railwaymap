@@ -6,6 +6,7 @@ import { trainCars, trainColor } from './color';
 import { Depot } from './depot';
 import { Fuji } from './fuji';
 import { loadArea } from './world';
+import { RoadCars } from './roadcars';
 import { loadEdits, toLocal } from './edits';
 import { RouteMap } from './routemap';
 import { Environment, WEATHER_LABEL, type Weather } from './environment';
@@ -22,7 +23,7 @@ async function main() {
   // a run begins with a choice made on the map page
   if (!chosenStart()) return location.replace('./');
   const canvas = $<HTMLCanvasElement>('view');
-  const { area, network } = await loadArea();
+  const { area, network, roadNet } = await loadArea();
   const edits = await loadEdits();
   const track = new Track(network, area, edits.rail);
   const renderer = await createRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
@@ -38,6 +39,8 @@ async function main() {
   scene.add(scenery.group);
   const traffic = new Traffic(track);
   scene.add(traffic.group);
+  const roadCars = new RoadCars(roadNet, (...at) => scenery.roadHeight(...at));
+  scene.add(roadCars.group);
   const depot = new Depot(track, area);
   scene.add(depot.group);
   const resize = () => {
@@ -170,7 +173,7 @@ async function main() {
     const cars = spot.edge.tram ? 1 : trainCars();
     track.advance(spot, spot.edge.tram ? 6.7 : cars * 10); // the middle of the train at the mark
     train = new Train(track, spot, cars, trainColor());
-    if (!turning) traffic.clear();
+    if (!turning) traffic.clear(), roadCars.clear();
     traffic.keepOff(train.spot, shuttle ? bound(dest) : null);
     scene.add(train.group);
   };
@@ -344,6 +347,10 @@ async function main() {
       list.value = there;
     }
     traffic.update(dt, train);
+    // where the trains are, for the cars to wait at crossings
+    const bodies = [train, ...traffic.trains.map((t) => t.train)].flatMap((t) =>
+      Array.from({ length: Math.ceil(t.length / 4) + 1 }, (_v, i) => t.along(Math.min(t.length, i * 4), { x: 0, y: 0, z: 0 })));
+    roadCars.update(dt, train.along(train.length / 2, { x: 0, y: 0, z: 0 }), bodies, env.night);
     train.cars[0].visible = view > 1;
     $('cab').toggleAttribute('hidden', view !== 1); // the window frame and desk, from the driver's seat
     aim();
@@ -364,7 +371,7 @@ async function main() {
   };
   requestAnimationFrame(frame);
   $('load').remove();
-  (window as any).__rail = { track, traffic, depot, scenery, env, camera, setView, setAuto, get train() { return train; } };
+  (window as any).__rail = { track, traffic, roadCars, depot, scenery, env, camera, setView, setAuto, get train() { return train; } };
 }
 
 main().catch((err) => ($('load').textContent = String(err.message ?? err)));

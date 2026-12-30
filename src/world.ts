@@ -4,6 +4,7 @@
  */
 import { Area, type Network } from './area';
 import { CLAT, CLON, currentStart, listCells } from './cells';
+import type { RoadNet } from './roadcars';
 
 /** Cells with their middle this far from the start, east-west and north-south, are loaded: about 15 km across. */
 const REACH = 7000;
@@ -20,7 +21,8 @@ interface CellData {
   rail: (Way & { l: number; f: number; k: number; name: string; n: number[] })[];
   stations: [string, number, number, number][];
   cross: (Way & { l: number; w: number; s: number })[];
-  roads: (Way & { w: number; r: number; u: number; n: number[] })[];
+  /** o: one-way along the points (1) or against them (-1). */
+  roads: (Way & { w: number; r: number; u: number; n: number[]; o?: number })[];
 }
 
 /** Polylines [x, z, x, z, ...] found by the 100 m squares their segments touch. */
@@ -103,7 +105,7 @@ class Queue {
 
 const round1 = (v: number) => Math.round(v * 10) / 10;
 
-export async function loadArea(): Promise<{ area: Area; network: Network }> {
+export async function loadArea(): Promise<{ area: Area; network: Network; roadNet: RoadNet }> {
   const start = currentStart(), { lat, lon } = start;
   const mlon = 111320 * Math.cos((lat * Math.PI) / 180);
   const x = (o: number) => (o - lon) * mlon, z = (a: number) => (lat - a) * M_LAT;
@@ -248,7 +250,7 @@ export async function loadArea(): Promise<{ area: Area; network: Network }> {
   const network: Network = { nodes, edges, over, stations: [...stations].sort((a, b) => (a[0] < b[0] ? -1 : 1)).map(([name, p]) => ({ n: name, p })) };
 
   // ---------------- roads and buildings, sorted into tiles
-  const roadTiles = roads(area, once((d) => d.roads), local, edges.filter((e) => e.l <= 0 && !(e.f & TUNNEL)).map((e) => e.p));
+  const { tiles: roadTiles, net: roadNet } = roads(area, once((d) => d.roads), local, edges.filter((e) => e.l <= 0 && !(e.f & TUNNEL)).map((e) => e.p));
   const houses = new Map<string, Promise<number[][]>>();
   const cellHouses = (key: string) => {
     let list = houses.get(key);
@@ -273,12 +275,12 @@ export async function loadArea(): Promise<{ area: Area; network: Network }> {
       }
     return out;
   };
-  return { area, network };
+  return { area, network, roadNet };
 }
 
 /**
  * Road pieces every few metres with how far each point is raised: bridges climb from the ground at RAMP.
- * By tile: [width dm, class, x dm, z dm, raised dm, ...] each.
+ * By tile: [width dm, class, x dm, z dm, raised dm, ...] each. And the same roads joined up, for the cars.
  */
 function roads(area: Area, ways: CellData['roads'], local: (p: number[]) => number[], rails: number[][]) {
   const points: { x: number; z: number; up: number }[] = [], links: [number, number][][] = [], at = new Map<number, number>();
@@ -305,7 +307,7 @@ function roads(area: Area, ways: CellData['roads'], local: (p: number[]) => numb
       links[a].push([b, d]);
       links[b].push([a, d]);
     }
-    return { width: way.w, rank: way.r, line };
+    return { width: way.w, rank: way.r, oneway: way.o ?? 0, line };
   });
   const queue = new Queue();
   points.forEach((p, v) => queue.push(p.up, v));
@@ -366,5 +368,13 @@ function roads(area: Area, ways: CellData['roads'], local: (p: number[]) => numb
     }
     if (run.length > 3 && here !== null) put(here, width, rank, run);
   }
-  return tiles;
+  const net: RoadNet = { x: points.map((p) => p.x), z: points.map((p) => p.z), up: points.map((p) => p.up), next: points.map(() => []) };
+  for (const { width, rank, oneway, line } of lines)
+    for (let k = 1; k < line.length; k++) {
+      const a = line[k - 1], b = line[k];
+      if (a === b) continue;
+      if (oneway >= 0) net.next[a].push({ to: b, width, rank, oneway: !!oneway });
+      if (oneway <= 0) net.next[b].push({ to: a, width, rank, oneway: !!oneway });
+    }
+  return { tiles, net };
 }

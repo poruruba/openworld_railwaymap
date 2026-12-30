@@ -477,6 +477,11 @@ export class Scenery {
       : at(i + 1, j + 1) * (fu + fv - 1) + at(i, j + 1) * (1 - fu) + at(i + 1, j) * (1 - fv);
   }
 
+  /** The height of a road's surface at a place on it, heading (dx, dz): as `roads` draws it. */
+  roadHeight(x: number, z: number, dx: number, dz: number, up: number, rank: number) {
+    return this.surface(x, z) + 0.12 + rank * 0.015 + roadRaise(this.roadEdits, x, z, dx, dz, up);
+  }
+
   private roads(t: Tile, list: number[][]) {
     const pos: number[] = [], uv: number[] = [];
     // the raised stretches get sides and an underside: kept here until every road of the tile is known
