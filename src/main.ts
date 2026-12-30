@@ -18,7 +18,7 @@ import { Traffic } from './traffic';
 import { BRAKE, POWER, Train, setTrainLights } from './train';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
-const VIEWS = ['前面', '運転席', '後ろから', '沿線', '空から'];
+const VIEWS = ['前面', '運転席', '後ろから', '沿線', '空から', '右の車窓から', '左の車窓から'];
 
 async function main() {
   // a run begins with a choice made on the map page
@@ -196,6 +196,13 @@ async function main() {
   let view = 0, help = true;
   const orbit = { yaw: 0.6, pitch: 0.35, far: 140 };
   const beside = new THREE.Vector3(1e9, 0, 0);
+  // where a passenger looks: turned towards the way ahead from straight out of the window, and up
+  const look = { turn: Math.PI / 6, pitch: -0.05 };
+  /** The side of the car the view is out of: -1 left, 1 right, 0 when it is not a window view. */
+  const windowSide = () => (view === 5 ? 1 : view === 6 ? -1 : 0);
+  /** The car ridden in: the fourth from the head, or the last one of a shorter train. */
+  const ridden = () => Math.min(4, train.cars.length) - 1;
+  const middleOfRidden = () => (train.length / train.cars.length) * (ridden() + 0.5);
   /** Standing by a station of the chosen section, or on track that leads to one both ahead and behind. */
   const inSection = () => {
     if (!shuttle) return false;
@@ -322,13 +329,23 @@ async function main() {
       camera.position.copy(beside);
       train.along(Math.min(train.length, 30), a);
       camera.lookAt(a.x, a.y + 2, a.z);
-    } else {
-      // about the middle of the fourth car from the head, or of the last one of a shorter train
-      train.along((train.length / train.cars.length) * (Math.min(4, train.cars.length) - 0.5), a);
+    } else if (view === 4) {
+      train.along(middleOfRidden(), a);
       const c = Math.cos(orbit.pitch) * orbit.far;
       const x = a.x + Math.sin(orbit.yaw) * c, z = a.z + Math.cos(orbit.yaw) * c;
       camera.position.set(x, Math.max(a.y + Math.sin(orbit.pitch) * orbit.far + 4, scenery.ground(x, z) + 3), z);
       camera.lookAt(a.x, a.y, a.z);
+    } else {
+      const side = windowSide(), mid = middleOfRidden();
+      train.along(mid, a);
+      train.along(mid - 8, b);
+      const f = train.along(mid + 8, { x: 0, y: 0, z: 0 });
+      const dx = b.x - f.x, dz = b.z - f.z, d = Math.hypot(dx, dz) || 1;
+      const hx = dx / d, hz = dz / d, ox = -hz * side, oz = hx * side; // the way ahead, and out of the window
+      const out = train.shinkansen ? 1.75 : 1.55; // just clear of the body, so that the next cars do not block the view
+      camera.position.set(a.x + ox * out, a.y + 2.7, a.z + oz * out);
+      const c = Math.cos(look.turn), s = Math.sin(look.turn);
+      camera.lookAt(camera.position.x + (ox * c + hx * s) * 30, camera.position.y + Math.tan(look.pitch) * 30, camera.position.z + (oz * c + hz * s) * 30);
     }
   };
 
@@ -364,7 +381,9 @@ async function main() {
     const bodies = [train, ...traffic.trains.map((t) => t.train)].flatMap((t) =>
       Array.from({ length: Math.ceil(t.length / 4) + 1 }, (_v, i) => t.along(Math.min(t.length, i * 4), { x: 0, y: 0, z: 0 })));
     roadCars.update(dt, train.along(train.length / 2, { x: 0, y: 0, z: 0 }), bodies, env.night);
-    train.cars[0].visible = view > 1;
+    // the car the eye is in is not drawn
+    const inside = view <= 1 ? 0 : windowSide() ? ridden() : -1;
+    train.cars.forEach((car, i) => (car.visible = i !== inside));
     $('cab').toggleAttribute('hidden', view !== 1); // the window frame and desk, from the driver's seat
     aim();
     scenery.update(dt, camera.position);
