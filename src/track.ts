@@ -55,6 +55,8 @@ export interface Point { x: number; y: number; z: number }
 export class Track {
   readonly edges: Edge[] = [];
   private at: number[][] = []; // edges at each node
+  /** Where to turn off the running line for a station whose platforms are beside it: by edge and direction. */
+  private loops = new Map<string, Spot>();
 
   constructor(net: Network, area: Area, edits: RailEdit[] = []) {
     const lines = round(net.edges);
@@ -77,6 +79,7 @@ export class Track {
       (this.at[e.b] ??= []).push(i);
     }
     this.stations(net);
+    this.turnIns();
     this.platforms();
     this.heights(area, net, edits);
   }
@@ -323,6 +326,54 @@ export class Track {
   }
 
   /**
+   * Where expresses pass, a station may have its platforms only on loops off the running line. Trains here call at
+   * every station: note the way round each such loop, so that they take it unless told otherwise.
+   */
+  private turnIns() {
+    const REACH = 800;
+    /** The shortest way from a spot on a side track on to a running line: the side pieces passed, then the line. */
+    const out = (start: Spot): Spot[] | null => {
+      const open = [{ way: [start], gone: start.dir === 1 ? start.edge.length - start.s : start.s }], seen = new Set<Edge>([start.edge]);
+      while (open.length) {
+        open.sort((a, b) => a.gone - b.gone);
+        const { way, gone } = open.shift()!;
+        const all = this.branches(way[way.length - 1]), line = all.find((c) => c.spot.edge.main);
+        if (line) return [...way, line.spot];
+        for (const { spot } of all) {
+          if (seen.has(spot.edge) || gone > REACH) continue;
+          seen.add(spot.edge);
+          open.push({ way: [...way, spot], gone: gone + spot.edge.length });
+        }
+      }
+      return null;
+    };
+    /** The same piece run the other way, from where it is come on to. */
+    const turned = (x: Spot): Spot => ({ edge: x.edge, s: x.dir === 1 ? x.edge.length : 0, dir: x.dir === 1 ? -1 : 1 });
+    const ways: Spot[][] = [];
+    for (const e of this.edges) {
+      if (e.main) continue;
+      for (const q of e.stops)
+        for (const dir of [1, -1] as const) {
+          // coming in travelling `dir`: the way back to the points behind, and the way on to where the loop comes back
+          const behind = out({ edge: e, s: q.s, dir: dir === 1 ? -1 : 1 }), ahead = out({ edge: e, s: q.s, dir });
+          if (!behind || !ahead) continue;
+          const way = [...behind.reverse().map(turned), ...ahead.slice(1)];
+          // nothing to turn off for if the line itself has a calling point of this station
+          const along: Spot = { ...way[0] };
+          let served = false;
+          for (let gone = 0; gone < REACH && !served && this.advance(along, 10); gone += 10)
+            served = along.edge.main && along.edge.stops.some((o) => o.name === q.name);
+          if (!served) ways.push(way);
+        }
+    }
+    for (const way of ways)
+      for (let i = 0; i + 1 < way.length; i++) {
+        const key = `${way[i].edge.id}:${way[i].dir}`, next = way[i + 1];
+        if (!this.loops.has(key)) this.loops.set(key, { edge: next.edge, s: next.dir === 1 ? 0 : next.edge.length, dir: next.dir });
+      }
+  }
+
+  /**
    * A platform runs on each side of a calling point, however the track there is cut into pieces (the map often cuts it
    * right at the station): follow the track both ways and give the pieces reached their share of it.
    */
@@ -373,6 +424,8 @@ export class Track {
 
   /** The way a train takes: straight on, running lines before sidings, or the side asked for. */
   choose(spot: Spot, steer = 0): Spot | null {
+    const turnIn = !steer && this.loops.get(`${spot.edge.id}:${spot.dir}`);
+    if (turnIn) return { ...turnIn };
     const all = this.branches(spot);
     if (!all.length) return null;
     if (steer) return [...all].sort((a, b) => (b.turn - a.turn) * steer)[0].spot;
