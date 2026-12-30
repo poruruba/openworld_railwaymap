@@ -17,7 +17,7 @@ let seed = 7;
 const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
 
 /** Ballast, sleepers and the rust under the rails: 3.4 m across, four sleepers along 2.4 m. */
-const trackBed = (sleeper = '#bbb8b0') =>
+const trackBed = (sleeper: string, rail: number) =>
   canvasTexture(256, 256, (g) => {
     g.fillStyle = '#6f675e';
     g.fillRect(0, 0, 256, 256);
@@ -31,7 +31,7 @@ const trackBed = (sleeper = '#bbb8b0') =>
       g.fillRect(38, k * 64 + 20, 180, 24);
     }
     g.fillStyle = 'rgba(96,58,34,0.4)';
-    for (const s of [-1, 1]) g.fillRect(128 + s * 40 - 9, 0, 18, 256);
+    for (const s of [-1, 1]) g.fillRect(128 + s * rail - 9, 0, 18, 256);
   });
 
 const concrete = () =>
@@ -136,13 +136,15 @@ const unlit = (map: THREE.Texture, intensity = 1) => new THREE.MeshStandardMater
 
 export function materials() {
   const both = THREE.DoubleSide;
-  const SLEEPER = '#93908a'; // of ordinary track: darker than the Shinkansen's, to tell the two apart
+  // sleepers darker on ordinary track than on the Shinkansen's, to tell the two apart; and how far each rail is from
+  // the middle, in pixels of the picture (75 to the metre), by the gauge
+  const bedOf = () => trackBed('#93908a', 40), longBedOf = () => trackBed('#bbb8b0', 54);
   const facade = new THREE.MeshStandardMaterial({ map: windows(false), vertexColors: true, emissive: 0xffffff, emissiveMap: windows(true), emissiveIntensity: 0, roughness: 0.8 });
   return {
     facade,
     roof: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95 }),
-    bed: new THREE.MeshStandardMaterial({ map: trackBed(SLEEPER), roughness: 0.95, side: both }),
-    longBed: new THREE.MeshStandardMaterial({ map: trackBed(), roughness: 0.95, side: both }),
+    bed: new THREE.MeshStandardMaterial({ map: bedOf(), roughness: 0.95, side: both }),
+    longBed: new THREE.MeshStandardMaterial({ map: longBedOf(), roughness: 0.95, side: both }),
     steel: new THREE.MeshStandardMaterial({ color: 0x8b8e92, roughness: 0.35, metalness: 0.85, side: both }),
     deck: new THREE.MeshStandardMaterial({ map: concrete(), roughness: 0.92, side: both }),
     lining: new THREE.MeshStandardMaterial({ color: 0x55524d, roughness: 0.95, side: both }),
@@ -152,8 +154,8 @@ export function materials() {
     darkWall: unlit(tunnel('wall', true)),
     darkRoof: unlit(tunnel('roof', true)),
     darkFloor: unlit(tunnel('floor', true)),
-    darkBed: unlit(trackBed(SLEEPER), 0.22),
-    darkLongBed: unlit(trackBed(), 0.22),
+    darkBed: unlit(bedOf(), 0.22),
+    darkLongBed: unlit(longBedOf(), 0.22),
     platform: new THREE.MeshStandardMaterial({ color: 0xb9b6ae, roughness: 0.9 }),
     // under a roof: the lamps' light falls on it after dark, and the lamps themselves glow
     litPlatform: new THREE.MeshStandardMaterial({ color: 0xb9b6ae, roughness: 0.9, emissive: 0xffdca8, emissiveIntensity: 0 }),
