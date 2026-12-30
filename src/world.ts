@@ -185,6 +185,12 @@ export async function loadArea(): Promise<{ area: Area; network: Network }> {
   }
 
   // ---------------- what the track passes over: other track, roads and water
+  const shares = (road: number[], track: number[]) => {
+    for (let i = 0; i < road.length; i += 2)
+      for (let j = 0; j < track.length; j += 2)
+        if (Math.abs(road[i] - track[j]) < 0.3 && Math.abs(road[i + 1] - track[j + 1]) < 0.3) return true;
+    return false;
+  };
   const rail = new Grid();
   edges.forEach((e, i) => rail.add(e.p, i));
   const over: Network['over'] = [];
@@ -199,6 +205,8 @@ export async function loadArea(): Promise<{ area: Area; network: Network }> {
       const e = edges[i];
       // only a track clearly above: a road in an underpass goes down by itself, and level crossings are level
       if (other.l < 0 || e.l <= other.l) continue;
+      // a road that has a point in common with the track crosses it on the level, whatever layer the track was given
+      if (shares(p, e.p)) continue;
       const h = other.w ? OVER_WATER : OVER_ROAD + 6 * other.l;
       for (const [sa] of crossings(e.p, p)) (e.lo ??= []).push([round1(sa), round1(h)]);
     }

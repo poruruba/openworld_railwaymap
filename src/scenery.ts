@@ -6,7 +6,7 @@ import * as THREE from './engine';
 import { mergeGeometries } from './engine';
 import type { Area } from './area';
 import { noEdits, roadRaise, toLocal, type Edits, type RoadEdit } from './edits';
-import type { Edge, Track } from './track';
+import { PLATFORM_HALF, type Edge, type Track } from './track';
 import { canvasTexture, type Materials } from './textures';
 import { lineColor } from './train';
 
@@ -125,7 +125,7 @@ export class Scenery {
    * can, as trains here keep left, narrowed to stay clear of the trains on a neighbouring track.
    */
   private platformAt(e: Edge, k: number) {
-    if (k + 1 >= e.x.length || !e.bays.some((q) => Math.abs(e.s[k] - q.s) <= (e.tram ? 12 : 100))) return null;
+    if (k + 1 >= e.x.length || !e.bays.some((q) => Math.abs(e.s[k] - q.s) <= (e.tram ? 12 : PLATFORM_HALF))) return null;
     let best: { side: number; width: number } | null = null;
     for (const side of [1, -1]) {
       const room = this.room(e, k, side);
@@ -285,6 +285,13 @@ export class Scenery {
     return { pos: new Float32Array(P), uv: new Float32Array(U), idx: new Uint32Array(I) };
   }
 
+  /** Below the drawn ground at a place: under the lowest corner of the square of the ground mesh it lies in. */
+  private footing(x: number, z: number) {
+    const [tx, ty] = this.area.tileAt(x, z), b = this.area.tileBounds(tx, ty), w = (b.x1 - b.x0) / GRID, d = (b.z1 - b.z0) / GRID;
+    const x0 = b.x0 + Math.floor((x - b.x0) / w) * w, z0 = b.z0 + Math.floor((z - b.z0) / d) * d;
+    return Math.min(this.ground(x0, z0), this.ground(x0 + w, z0), this.ground(x0, z0 + d), this.ground(x0 + w, z0 + d)) - 0.5;
+  }
+
   /** Terrain and track. */
   private land(t: Tile) {
     const b = this.area.tileBounds(t.tx, t.ty), n = GRID + 1;
@@ -339,7 +346,7 @@ export class Scenery {
     // runs of consecutive samples of each edge that fall on this tile, joined to the sample after
     const runs = new Map<Edge, number[]>();
     for (const { e, k } of this.samples.get(`${t.tx}_${t.ty}`) ?? []) (runs.get(e) ?? runs.set(e, []).get(e)!).push(k);
-    const bed: THREE.BufferGeometry[] = [], steel: THREE.BufferGeometry[] = [], deck: THREE.BufferGeometry[] = [], lining: THREE.BufferGeometry[] = [];
+    const bed: THREE.BufferGeometry[] = [], steel: THREE.BufferGeometry[] = [], deck: THREE.BufferGeometry[] = [];
     const tunnelWall: THREE.BufferGeometry[] = [], tunnelRoof: THREE.BufferGeometry[] = [], tunnelFloor: THREE.BufferGeometry[] = [];
     const darkWall: THREE.BufferGeometry[] = [], darkRoof: THREE.BufferGeometry[] = [], darkFloor: THREE.BufferGeometry[] = [], darkBed: THREE.BufferGeometry[] = [];
     for (const [e, ks] of runs) {
@@ -381,7 +388,8 @@ export class Scenery {
           [1, -1].forEach((s, j) => deck.push(ribbon(side(s * 2.3, 0.3), side(s * 2.3, -1.6), v, (i) => raised(i) && !(next[j][i] && next[j][i + 1]) && !this.inTheWay(e, ids[i], normal[i], s) && !this.inTheWay(e, ids[i + 1], normal[i + 1], s))));
           ids.forEach((k, i) => {
             if (k % 5 !== 0 || clear[i] <= 2.4 || this.overTrack(e, k)) return;
-            const h = clear[i] - 1.4, pier = new THREE.BoxGeometry(1.4, h, 3).toNonIndexed();
+            // from under the deck down into the ground as it is drawn, which by a river or a cutting is below the land's own height
+            const h = e.y[k] - 1.4 - this.footing(e.x[k], e.z[k]), pier = new THREE.BoxGeometry(1.4, h, 3).toNonIndexed();
             pier.rotateY(Math.atan2(normal[i][0], normal[i][1]) + Math.PI / 2);
             pier.translate(e.x[k], e.y[k] - 1.6 - h / 2 + 0.2, e.z[k]);
             deck.push(pier);
@@ -406,14 +414,14 @@ export class Scenery {
           if (i + 1 >= ids.length || k === 0 || covered(k) === covered(k - 1)) return;
           const quad = (x0: number, x1: number, y0: number, y1: number) => {
             const at = (off: number, dy: number) => [e.x[k] + normal[i][0] * off, e.y[k] + dy, e.z[k] + normal[i][1] * off];
-            lining.push(ribbon([...at(x0, y0), ...at(x0, y1)], [...at(x1, y0), ...at(x1, y1)], [0, 1]));
+            deck.push(ribbon([...at(x0, y0), ...at(x0, y1)], [...at(x1, y0), ...at(x1, y1)], [0, 1]));
           };
           quad(-2.6, 2.6, 4.9, 7.2);
           for (const s of [-1, 1]) if (!this.inTheWay(e, k, normal[i], s) && !this.beside(e, k, normal[i], s)) quad(s * 2.6, s * 6, -0.4, 7.2);
         });
       }
     }
-    for (const [parts, m, shadow] of [[bed, this.mat.bed, false], [steel, this.mat.steel, false], [deck, this.mat.deck, true], [lining, this.mat.lining, false], [tunnelWall, this.mat.tunnelWall, false], [tunnelRoof, this.mat.tunnelRoof, false], [tunnelFloor, this.mat.tunnelFloor, false], [darkWall, this.mat.darkWall, false], [darkRoof, this.mat.darkRoof, false], [darkFloor, this.mat.darkFloor, false], [darkBed, this.mat.darkBed, false]] as const) {
+    for (const [parts, m, shadow] of [[bed, this.mat.bed, false], [steel, this.mat.steel, false], [deck, this.mat.deck, true], [tunnelWall, this.mat.tunnelWall, false], [tunnelRoof, this.mat.tunnelRoof, false], [tunnelFloor, this.mat.tunnelFloor, false], [darkWall, this.mat.darkWall, false], [darkRoof, this.mat.darkRoof, false], [darkFloor, this.mat.darkFloor, false], [darkBed, this.mat.darkBed, false]] as const) {
       const drawn = parts.filter((g) => g.getAttribute('position')!.count);
       if (!drawn.length) continue;
       this.mesh(t, mergeGeometries(drawn), m, t.group, shadow);
@@ -526,7 +534,7 @@ export class Scenery {
     const roofs: THREE.BufferGeometry[] = [], posts: THREE.BufferGeometry[] = [], boards = new Map<THREE.Material, THREE.BufferGeometry[]>();
     for (const { e, k } of this.samples.get(`${t.tx}_${t.ty}`) ?? [])
       for (const stop of e.bays) {
-        if (Math.abs(e.s[k] - stop.s) > (e.tram ? 12 : 100) || k + 1 >= e.x.length) continue;
+        if (Math.abs(e.s[k] - stop.s) > (e.tram ? 12 : PLATFORM_HALF) || k + 1 >= e.x.length) continue;
         const dx = e.x[k + 1] - e.x[k], dz = e.z[k + 1] - e.z[k], d = Math.hypot(dx, dz) || 1;
         const at = this.platformAt(e, k);
         if (at) {

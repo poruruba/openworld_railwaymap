@@ -21,6 +21,8 @@ const SHORT = 60; // a tunnel shorter than this is only something laid over the 
 const COVERED = 600;
 const [BRIDGE, TUNNEL, EMBANKMENT, CUTTING, IS_VIADUCT, TRAM, STREET] = [1, 2, 4, 8, 16, 32, 64];
 
+/** How far a platform reaches each way from a calling point: room for the six cars trains have. */
+export const PLATFORM_HALF = 61;
 export interface Edge {
   id: number;
   a: number;
@@ -329,7 +331,7 @@ export class Track {
     for (const e of this.edges)
       for (const q of e.stops)
         for (const dir of [1, -1] as const) {
-          const reach = e.tram ? 12 : 100, spot: Spot = { edge: e, s: q.s, dir };
+          const reach = e.tram ? 12 : PLATFORM_HALF, spot: Spot = { edge: e, s: q.s, dir };
           for (let gone = 2; gone <= reach && this.advance(spot, 2); gone += 2) {
             if (!spot.edge.bays.some((b) => b.name === q.name)) spot.edge.bays.push({ s: spot.s - spot.dir * gone, name: q.name });
           }
