@@ -154,6 +154,8 @@ export async function loadArea(): Promise<{ area: Area; network: Network }> {
   const aim = start.aim ? { x: x(start.aim[1]), z: z(start.aim[0]) } : undefined;
   const area = new Area(lat, lon, half, GROUND, n, grid, start.name, start.toward, aim, start.line);
 
+  area.covers = (px, pz) => dems.has(`${Math.floor((lat - pz / M_LAT) / CLAT)}_${Math.floor((lon + px / mlon) / CLON)}`);
+
   // ---------------- a way that runs through several cells is in each of them: take it once
   const once = <T extends Way>(pick: (d: CellData) => T[]) => [...new Map(loaded.flatMap((l) => pick(l.data).map((w) => [w.id, w] as const))).values()];
   const local = (p: number[]) => {

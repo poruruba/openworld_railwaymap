@@ -33,6 +33,9 @@ export class Area {
     this.mlon = 111320 * Math.cos((lat * Math.PI) / 180);
   }
 
+  /** Whether (x, z) lies in a cell that is loaded (see world.ts). */
+  covers: (x: number, z: number) => boolean = () => true;
+
   /** Ground height at (x, z) as surveyed. */
   height(x: number, z: number) {
     const n = this.n, u = Math.max(0, Math.min(n - 1.001, (x + this.half) / this.cell)), v = Math.max(0, Math.min(n - 1.001, (z + this.half) / this.cell));

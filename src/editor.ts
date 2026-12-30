@@ -239,8 +239,10 @@ async function main() {
       ...edits.road.map((e: RoadEdit, i) => ({ shown: !only || only.road(e), text: `道路 ${e.length}m → ${NAMES[e.kind]}${e.height ? ` ${e.height}m` : ''}`, at: e.at, drop: () => void edits.road.splice(i, 1) })),
       ...edits.removed.map((at, i) => ({ shown: !only, text: '建物を消す', at, drop: () => void edits.removed.splice(i, 1) })),
     ];
-    const shown = items.filter((item) => item.shown);
-    $('listTitle').textContent = !only ? '指定した内容（すべて）' : shown.length ? 'この区間の指定' : 'この区間の指定はありません';
+    // the file holds what was set on every map: show what belongs to the one loaded
+    const here = items.filter((item) => area.covers(...toLocal(area, item.at))), away = items.length - here.length;
+    const shown = here.filter((item) => item.shown);
+    $('listTitle').textContent = !only ? `指定した内容（この地図）${away ? `　ほかに ${away} 件` : ''}` : shown.length ? 'この区間の指定' : 'この区間の指定はありません';
     $('list').replaceChildren(...shown.map((item) => {
       const li = document.createElement('li'), text = document.createElement('span'), x = document.createElement('button');
       text.textContent = item.text;
