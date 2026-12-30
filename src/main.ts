@@ -197,7 +197,7 @@ async function main() {
   const orbit = { yaw: 0.6, pitch: 0.35, far: 140 };
   const beside = new THREE.Vector3(1e9, 0, 0);
   // where a passenger looks: turned towards the way ahead from straight out of the window, and up
-  const look = { turn: Math.PI / 6, pitch: -0.05 };
+  const look = { turn: (35 * Math.PI) / 180, pitch: -0.05 };
   /** The side of the car the view is out of: -1 left, 1 right, 0 when it is not a window view. */
   const windowSide = () => (view === 5 ? 1 : view === 6 ? -1 : 0);
   /** The car ridden in: the fourth from the head, or the last one of a shorter train. */
