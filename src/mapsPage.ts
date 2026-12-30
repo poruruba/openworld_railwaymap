@@ -4,7 +4,7 @@
  * cells along the way that are missing are downloaded.
  */
 import { CLAT, CLON, cellKey, chosenStart, currentStart, listCells, runFrom } from './cells';
-import { CAR_COUNTS, TRAIN_COLORS, setTrainCars, setTrainColor, trainCars, trainColor } from './color';
+import { CAR_COUNTS, TRAIN_COLORS, TRAIN_SPEEDS, setTrainCars, setTrainColor, setTrainSpeed, trainCars, trainColor, trainSpeed } from './color';
 import { along, cellsAlong, findRoute, preferred, stationsAlong, type Route } from './route';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -353,6 +353,11 @@ async function main() {
   for (const count of CAR_COUNTS) cars.add(new Option(`${count}両`, String(count)));
   cars.value = String(trainCars());
   cars.onchange = () => setTrainCars(Number(cars.value));
+  // and how fast the automatic driver takes it
+  const speed = $<HTMLSelectElement>('speed');
+  for (const kmh of TRAIN_SPEEDS) speed.add(new Option(`${kmh} km/h`, String(kmh)));
+  speed.value = String(trainSpeed());
+  speed.onchange = () => setTrainSpeed(Number(speed.value));
 
   // the last run again, if there was one and its map is still here
   const last = chosenStart();

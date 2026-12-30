@@ -306,12 +306,16 @@ export class Scenery {
   }
   private feet = new Map<string, number>();
 
-  /** How low a wall from a to b may reach: over a tunnel, only to its roof. */
-  private overRoof(ax: number, az: number, bx: number, bz: number) {
+  /**
+   * How low a wall from a to b may reach, of a building that stands from `base` up: over a tunnel, and wherever track
+   * runs underneath, only to the roof over the trains.
+   */
+  private overRoof(ax: number, az: number, bx: number, bz: number, base: number) {
     const dx = bx - ax, dz = bz - az, l2 = dx * dx + dz * dz || 1;
     let low = -Infinity;
     this.around((ax + bx) / 2, (az + bz) / 2, Math.sqrt(l2) / 2 + 3.5, ({ e, k }) => {
-      if (e.y[k] - this.area.height(e.x[k], e.z[k]) >= -6) return; // not drawn as a tunnel here
+      // neither drawn as a tunnel here nor passing under the building
+      if (e.y[k] - this.area.height(e.x[k], e.z[k]) >= -6 && e.y[k] + 4.5 > base) return;
       const u = Math.max(0, Math.min(1, ((e.x[k] - ax) * dx + (e.z[k] - az) * dz) / l2));
       if (Math.hypot(ax + dx * u - e.x[k], az + dz * u - e.z[k]) < 3.5) low = Math.max(low, e.y[k] + 5);
     });
@@ -692,11 +696,11 @@ export class Scenery {
         if (len < 0.1) continue;
         const nx = (bz - az) / len, nz = -(bx - ax) / len, u = Math.max(1, Math.round(len / 3.2)) / 8, v = floors / 8;
         // a wall that passes over a tunnel is made in short pieces, so that only those over it stop short
-        const over = this.overRoof(ax, az, bx, bz) > foot, pieces = over ? Math.ceil(len / 3) : 1;
+        const over = this.overRoof(ax, az, bx, bz, base) > foot, pieces = over ? Math.ceil(len / 3) : 1;
         for (let q = 0; q < pieces; q++) {
           const f = q / pieces, g = (q + 1) / pieces;
           const x0 = ax + (bx - ax) * f, z0 = az + (bz - az) * f, x1 = ax + (bx - ax) * g, z1 = az + (bz - az) * g;
-          const low = over ? Math.min(top, Math.max(foot, this.overRoof(x0, z0, x1, z1))) : foot;
+          const low = over ? Math.min(top, Math.max(foot, this.overRoof(x0, z0, x1, z1, base))) : foot;
           const sunk = (-v * (base - low)) / (top - base); // the windows carry on at the same size below
           for (const [x, y, z, s, w] of [[x1, low, z1, u * (1 - g), sunk], [x0, low, z0, u * (1 - f), sunk], [x0, top, z0, u * (1 - f), v], [x1, low, z1, u * (1 - g), sunk], [x0, top, z0, u * (1 - f), v], [x1, top, z1, u * (1 - g), v]]) {
             wall.pos.push(x, y, z);

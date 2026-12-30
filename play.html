@@ -19,7 +19,10 @@
       #notch { font-size: 24px; color: #ffd23c; font-weight: 700; }
       #next { left: 50%; top: 64px; transform: translateX(-50%); text-align: center; white-space: nowrap; }
       #next b { font-size: 22px; }
-      #help { left: 12px; bottom: 12px; font-size: 12px; opacity: 0.85; }
+      #minimap { position: fixed; left: 12px; bottom: 12px; width: 200px; height: 200px; border-radius: 50%; cursor: pointer; }
+      #minimap[hidden] { display: none; }
+      #minimap[hidden] ~ #help { left: 12px; }
+      #help { left: 224px; bottom: 12px; font-size: 12px; opacity: 0.85; }
       #credit { position: fixed; right: 6px; top: 56px; font-size: 10px; opacity: 0.7; }
       #cab { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; }
       #cab[hidden] { display: none; }
@@ -44,6 +47,7 @@
       <select id="station"></select>
       <button id="auto">自動運転: 切 (V)</button>
       <button id="camera">視点: 前面 (C)</button>
+      <button id="minimode">ミニマップ: 線路図 (K)</button>
       <button id="mapkey">路線図 (M)</button>
       <button id="mapsButton">地図</button>
       <button id="edit">編集ページ</button>
@@ -52,8 +56,9 @@
     <div class="box" id="clock"></div>
     <div class="box" id="toast" hidden></div>
     <div class="box" id="gauge"><div id="mode"></div><div id="notch"></div><div id="speed"></div><div id="line"></div></div>
+    <canvas id="minimap" title="クリックで路線図"></canvas>
     <div class="box" id="help">
-      ↑ / W: 加速　↓ / S: ブレーキ　Space: 非常ブレーキ　R: 向きを変える（停車中）　M: 路線図<br />
+      ↑ / W: 加速　↓ / S: ブレーキ　Space: 非常ブレーキ　R: 向きを変える（停車中）　M: 路線図　K: ミニマップ<br />
       A / D: 分岐で左・右　C: 視点　V: 自動運転（指定した区間内）　N: 音　T: 時間を進める　Y: 天気　H: この説明を隠す
     </div>
     <div id="credit">地理院タイル ・ © OpenStreetMap contributors</div>

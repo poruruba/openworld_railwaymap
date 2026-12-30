@@ -22,3 +22,14 @@ export function trainCars() {
 }
 
 export const setTrainCars = (count: number) => localStorage.setItem(CARS, String(count));
+
+/** The fastest the automatic driver takes that train, km/h. A tram still keeps to its own limit. */
+export const TRAIN_SPEEDS = [45, 60, 75, 90, 110, 130];
+const SPEED = 'railway.speed';
+
+export function trainSpeed() {
+  const kept = Number(localStorage.getItem(SPEED) ?? NaN);
+  return TRAIN_SPEEDS.includes(kept) ? kept : 75;
+}
+
+export const setTrainSpeed = (kmh: number) => localStorage.setItem(SPEED, String(kmh));

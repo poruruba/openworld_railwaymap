@@ -46,6 +46,8 @@ export class Train {
   /** Power when positive (up to POWER), brake when negative (down to -BRAKE). */
   notch = -1;
   auto = false;
+  /** The speed the automatic driver runs at where nothing holds it back, m/s. */
+  cruise = 75 / 3.6;
   /** Metres of clear track ahead, as far as the automatic driver knows. */
   room = Infinity;
   private stripe: THREE.MeshStandardMaterial;
@@ -170,7 +172,7 @@ export class Train {
     const next = this.track.nextStop(this.middle, 1500, this.served);
     const ahead = next ? next.distance : Infinity;
     // short of a train in front by twenty metres
-    const allowed = Math.min(75 / 3.6, this.limit, Math.sqrt(2 * SLOWING * Math.max(0, Math.min(ahead, this.room - 20))));
+    const allowed = Math.min(this.cruise, this.limit, Math.sqrt(2 * SLOWING * Math.max(0, Math.min(ahead, this.room - 20))));
     this.notch = this.speed > allowed + 0.3 ? -Math.min(BRAKE, 2 + Math.round((this.speed - allowed) * 2)) : this.speed < allowed - 1.5 ? 4 : 0;
     if (this.room <= 20) this.notch = -BRAKE;
     if (next && ahead < APPROACH && this.room > 20) {

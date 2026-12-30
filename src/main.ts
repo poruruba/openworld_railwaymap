@@ -2,11 +2,12 @@ import * as THREE from './engine';
 import { createRenderer } from './engine';
 import { chosenStart, currentStart } from './cells';
 import { Sound } from './sound';
-import { trainCars, trainColor } from './color';
+import { trainCars, trainColor, trainSpeed } from './color';
 import { Depot } from './depot';
 import { Fuji } from './fuji';
 import { loadArea } from './world';
 import { RoadCars } from './roadcars';
+import { MiniMap, MINIMAP_MODES } from './minimap';
 import { loadEdits, toLocal } from './edits';
 import { RouteMap } from './routemap';
 import { Environment, WEATHER_LABEL, type Weather } from './environment';
@@ -157,6 +158,11 @@ async function main() {
 
   const routemap = new RouteMap($<HTMLCanvasElement>('routemap'), track, area.half, section?.length ? new Set(section) : undefined);
 
+  const minimap = new MiniMap($<HTMLCanvasElement>('minimap'), area, track, roadNet);
+  const showMiniMode = () => ($('minimode').textContent = `ミニマップ: ${MINIMAP_MODES[minimap.mode]} (K)`);
+  const nextMiniMap = () => (minimap.next(), showMiniMode());
+  showMiniMode();
+
   // with a section chosen, the automatic driver runs to one end of it, turns, and runs back
   const shuttle = !!section && section.length > 1;
   let dest = '';
@@ -173,6 +179,7 @@ async function main() {
     const cars = spot.edge.tram ? 1 : trainCars();
     track.advance(spot, spot.edge.tram ? 6.7 : cars * 10); // the middle of the train at the mark
     train = new Train(track, spot, cars, trainColor());
+    train.cruise = trainSpeed() / 3.6;
     if (!turning) traffic.clear(), roadCars.clear();
     traffic.keepOff(train.spot, shuttle ? bound(dest) : null);
     scene.add(train.group);
@@ -245,6 +252,8 @@ async function main() {
     location.href = `editor.html#${Math.round(p.x)},${Math.round(p.z)}`;
   };
   const drawMap = () => routemap.draw(train, traffic.trains.map((t) => t.train));
+  $('minimap').onclick = () => routemap.show(true);
+  $('minimode').onclick = () => (nextMiniMap(), $('minimode').blur());
   $('mapkey').onclick = () => (routemap.show(!routemap.open), $('mapkey').blur());
   window.addEventListener('keydown', (e) => {
     if (e.target instanceof HTMLSelectElement) return;
@@ -258,6 +267,7 @@ async function main() {
     else if (k === 'c') setView(view + 1);
     else if (k === 'm') routemap.show(!routemap.open);
     else if (k === 'escape') routemap.show(false);
+    else if (k === 'k') nextMiniMap();
     else if (k === 'v') setAuto(!train.auto);
     else if (k === 'n') sound.toggle();
     else if (k === 't') env.time = (env.time + 2) % 24;
@@ -365,7 +375,10 @@ async function main() {
     setTrainLights(env.night);
     // the map covers everything, so the city behind it need not be drawn
     if (routemap.open) drawMap();
-    else renderer.render(scene, camera);
+    else {
+      renderer.render(scene, camera);
+      minimap.draw(train, traffic.trains.map((t) => t.train));
+    }
     if ((slow += dt) > 0.2) (slow = 0), hud();
     requestAnimationFrame(frame);
   };
