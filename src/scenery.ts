@@ -6,14 +6,14 @@ import * as THREE from './engine';
 import { mergeGeometries } from './engine';
 import type { Area } from './area';
 import { localRoad, noEdits, roadRaise, toLocal, type Edits } from './edits';
-import { PLATFORM_HALF, type Edge, type Track } from './track';
+import { platformHalf, type Edge, type Track } from './track';
 import { canvasTexture, type Materials } from './textures';
 import { lineColor } from './train';
 
 const NEAR = 700, FAR = 2200; // metres: sharp photo and buildings within NEAR (buildings a bit beyond), ground out to FAR
 const GRID = 48; // terrain squares along a tile
 const PHOTO = 'https://cyberjapandata.gsi.go.jp/xyz/seamlessphoto';
-const GAUGE = 1.067;
+const GAUGE = 1.067, STANDARD_GAUGE = 1.435;
 
 interface Sample { e: Edge; k: number }
 interface Tile {
@@ -122,7 +122,7 @@ export class Scenery {
    * can, as trains here keep left, narrowed to stay clear of the trains on a neighbouring track.
    */
   private platformAt(e: Edge, k: number) {
-    if (k + 1 >= e.x.length || !e.bays.some((q) => Math.abs(e.s[k] - q.s) <= (e.tram ? 12 : PLATFORM_HALF))) return null;
+    if (k + 1 >= e.x.length || !e.bays.some((q) => Math.abs(e.s[k] - q.s) <= platformHalf(e))) return null;
     let best: { side: number; width: number } | null = null;
     for (const side of [1, -1]) {
       const room = this.room(e, k, side);
@@ -403,7 +403,7 @@ export class Scenery {
           darkBed.push(ribbon(side(1.7, -0.3), side(-1.7, -0.3), v, dark));
         }
         for (const s of [-1, 1]) {
-          const c = (s * GAUGE) / 2;
+          const c = (s * (e.shinkansen ? STANDARD_GAUGE : GAUGE)) / 2;
           steel.push(ribbon(side(c + 0.035, 0), side(c - 0.035, 0), v), ribbon(side(c + 0.035, 0), side(c + 0.06, -0.16), v), ribbon(side(c - 0.035, 0), side(c - 0.06, -0.16), v));
         }
         const raised = (i: number) => clear[i] > 1.6 || clear[i + 1] > 1.6;
@@ -569,7 +569,7 @@ export class Scenery {
     const roofs: THREE.BufferGeometry[] = [], posts: THREE.BufferGeometry[] = [], boards = new Map<THREE.Material, THREE.BufferGeometry[]>();
     for (const { e, k } of this.samples.get(`${t.tx}_${t.ty}`) ?? [])
       for (const stop of e.bays) {
-        if (Math.abs(e.s[k] - stop.s) > (e.tram ? 12 : PLATFORM_HALF) || k + 1 >= e.x.length) continue;
+        if (Math.abs(e.s[k] - stop.s) > platformHalf(e) || k + 1 >= e.x.length) continue;
         const dx = e.x[k + 1] - e.x[k], dz = e.z[k + 1] - e.z[k], d = Math.hypot(dx, dz) || 1;
         const at = this.platformAt(e, k);
         if (at) {
@@ -593,10 +593,10 @@ export class Scenery {
             g.rotateY(Math.atan2(dx, dz));
             g.translate(x, e.y[k] + 0.55, z);
           }
-          (Math.abs(e.s[k] - stop.s) < 60 ? roofed : slabs).push(slab);
+          (Math.abs(e.s[k] - stop.s) < (e.shinkansen ? 150 : 60) ? roofed : slabs).push(slab);
           lines.push(line);
           // a roof over the middle of the platform, on posts, with the station's name hung under it
-          if (Math.abs(e.s[k] - stop.s) < 60) {
+          if (Math.abs(e.s[k] - stop.s) < (e.shinkansen ? 150 : 60)) {
             const roof = new THREE.BoxGeometry(w + 0.4, 0.18, d + 0.15).toNonIndexed();
             roof.rotateY(Math.atan2(dx, dz));
             roof.translate(x + nx * 0.1, e.y[k] + 4.7, z + nz * 0.1);

@@ -12,10 +12,11 @@ export const POWER = 5, BRAKE = 8; // notches
 const SLOWING = 0.6, APPROACH = 40, CREEP = 0.14;
 const LIMIT = 200 / 3.6;
 const TRAM_CAR = 13, TRAM_LIMIT = 50 / 3.6;
+const LONG_CAR = 24.6, LONG_LIMIT = 285 / 3.6, LONG_SLOWING = 0.7, NOSE = 10; // the Shinkansen
 
 /** The colour of a line, going by its name. */
 export function lineColor(name: string) {
-  const table: [string, number][] = [['山手', 0x9acd32], ['中央', 0xf15a22], ['京浜東北', 0x00b2e5], ['総武', 0xffd400], ['埼京', 0x00ac84], ['東海道', 0xf68b1e], ['常磐', 0x00b261], ['京葉', 0xc9242f], ['横須賀', 0x0067c0], ['東急', 0xda0442], ['京急', 0xe5171f], ['小田急', 0x0d82c7], ['西武', 0x36a9e1], ['東武', 0x0f6cc3], ['京王', 0xdd0077], ['荒川', 0xe86a92], ['世田谷', 0x3aa66b]];
+  const table: [string, number][] = [['新幹線', 0x1d5fc4], ['山手', 0x9acd32], ['中央', 0xf15a22], ['京浜東北', 0x00b2e5], ['総武', 0xffd400], ['埼京', 0x00ac84], ['東海道', 0xf68b1e], ['常磐', 0x00b261], ['京葉', 0xc9242f], ['横須賀', 0x0067c0], ['東急', 0xda0442], ['京急', 0xe5171f], ['小田急', 0x0d82c7], ['西武', 0x36a9e1], ['東武', 0x0f6cc3], ['京王', 0xdd0077], ['荒川', 0xe86a92], ['世田谷', 0x3aa66b]];
   return table.find(([k]) => name.includes(k))?.[1] ?? 0x4a7fb5;
 }
 
@@ -33,6 +34,55 @@ const parts = carGeometry();
 const steel = new THREE.MeshStandardMaterial({ color: 0xc9ced3, roughness: 0.35, metalness: 0.7 });
 const glass = new THREE.MeshStandardMaterial({ color: 0x1d2a38, roughness: 0.15, metalness: 0.6, emissive: 0xfff1c9, emissiveIntensity: 0 });
 const dark = new THREE.MeshStandardMaterial({ color: 0x2a2c30, roughness: 0.8 });
+
+/**
+ * The pointed end of a Shinkansen car, facing +z from z = 0: rounded cross-sections drawn together and down to a tip.
+ * The faces where the driver looks out are a part of their own.
+ */
+function noseGeometry() {
+  // half a cross-section, from under the floor up and over to the middle of the roof: [x, y]
+  const half: [number, number][] = [[1.2, 0.75], [1.66, 1.15], [1.68, 2.9], [1.45, 3.55], [0.8, 3.95], [0, 4.05]];
+  const around: [number, number][] = [...half, ...half.slice(0, -1).reverse().map(([x, y]) => [-x, y] as [number, number])];
+  const STEPS = 12;
+  const at = (i: number, j: number) => {
+    const t = i / STEPS, [x, y] = around[j];
+    // the width holds on longer than the height, which falls away to a low snout
+    const wide = Math.sqrt(Math.max(0, 1 - t ** 2.6)) * 0.88 + 0.12, tall = (1 - t) ** 0.85 * 0.85 + 0.15;
+    return [x * wide, y > 1.15 ? 1.15 + (y - 1.15) * tall : y + (1.15 - y) * t * 0.6, t * NOSE];
+  };
+  const skin: number[] = [], screen: number[] = [];
+  for (let i = 0; i < STEPS; i++)
+    for (let j = 0; j + 1 < around.length; j++) {
+      const a = at(i, j), b = at(i, j + 1), c = at(i + 1, j + 1), d = at(i + 1, j);
+      const window = i >= 4 && i <= 6 && j >= 3 && j <= 6;
+      (window ? screen : skin).push(...a, ...d, ...c, ...a, ...c, ...b);
+    }
+  // close the tip
+  for (let j = 1; j + 1 < around.length; j++) skin.push(...at(STEPS, 0), ...at(STEPS, j + 1), ...at(STEPS, j));
+  const make = (p: number[]) => {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(p, 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array((p.length / 3) * 2), 2));
+    g.computeVertexNormals();
+    return g;
+  };
+  return { skin: make(skin), screen: make(screen) };
+}
+
+/** A Shinkansen car: a middle one the full length, an end one cut short for its nose (towards +z). */
+function longGeometry(end: boolean) {
+  const from = -LONG_CAR / 2, to = LONG_CAR / 2 - (end ? NOSE : 0), length = to - from, mid = (from + to) / 2;
+  const box = (w: number, h: number, l: number, y: number, z = mid) => new THREE.BoxGeometry(w, h, l).translate(0, y, z);
+  const body = mergeGeometries([box(3.34, 2.05, length, 2.15), box(3.1, 0.5, length, 3.4), box(2.2, 0.35, length, 3.82)]);
+  const glass: THREE.BufferGeometry[] = [];
+  for (let z = from + 1.6; z < to - 1; z += 1.5) glass.push(box(3.37, 0.55, 0.8, 2.55, z));
+  const under = mergeGeometries([box(2.7, 0.75, 3.6, 0.72, from + 3.6), box(2.7, 0.75, 3.6, 0.72, LONG_CAR / 2 - (end ? 7 : 3.6)), box(3.0, 0.5, length, 1.0)]);
+  const stripe = mergeGeometries([box(3.38, 0.22, length, 1.95), box(3.38, 0.08, length, 1.68)]);
+  return { body, glass: mergeGeometries(glass), under, stripe };
+}
+const nose = noseGeometry();
+const longMiddle = longGeometry(false), longEnd = longGeometry(true);
+const white = new THREE.MeshStandardMaterial({ color: 0xf1f3f5, roughness: 0.3, metalness: 0.25, side: THREE.DoubleSide });
 export const setTrainLights = (night: number) => (glass.emissiveIntensity = night * 0.7);
 
 export class Train {
@@ -63,15 +113,36 @@ export class Train {
   private car: number; // the length of one
   private limit: number;
 
-  constructor(private track: Track, start: Spot, count = start.edge.tram ? 1 : 6, color?: number) {
-    this.car = start.edge.tram ? TRAM_CAR : CAR;
-    this.limit = start.edge.tram ? TRAM_LIMIT : LIMIT;
+  private slowing = SLOWING;
+  readonly shinkansen: boolean;
+
+  constructor(private track: Track, start: Spot, count = start.edge.tram ? 1 : start.edge.shinkansen ? 16 : 6, color?: number) {
+    const long = (this.shinkansen = start.edge.shinkansen);
+    this.car = start.edge.tram ? TRAM_CAR : long ? LONG_CAR : CAR;
+    this.limit = start.edge.tram ? TRAM_LIMIT : long ? LONG_LIMIT : LIMIT;
+    if (long) (this.slowing = LONG_SLOWING), (this.cruise = LONG_LIMIT);
     this.head = { ...start };
     this.name = start.edge.name;
     this.length = count * (this.car + GAP);
     const stripe = (this.stripe = new THREE.MeshStandardMaterial({ color: color ?? lineColor(this.name), roughness: 0.5 }));
     for (let i = 0; i < count; i++) {
       const car = new THREE.Group();
+      this.cars.push(car);
+      this.group.add(car);
+      if (long) {
+        const first = i === 0, last = i === count - 1, p = first || last ? longEnd : longMiddle;
+        const shapes: [THREE.BufferGeometry, THREE.Material, number][] = [[p.body, white, 0], [p.glass, glass, 0], [p.under, dark, 0], [p.stripe, stripe, 0]];
+        if (first || last) shapes.push([nose.skin, white, LONG_CAR / 2 - NOSE], [nose.screen, glass, LONG_CAR / 2 - NOSE]);
+        for (const [g, m, z] of shapes) {
+          const mesh = new THREE.Mesh(g, m);
+          mesh.castShadow = true;
+          // the last car looks the other way
+          if (last && !first) mesh.rotation.y = Math.PI;
+          mesh.position.z = last && !first ? -z : z;
+          car.add(mesh);
+        }
+        continue;
+      }
       for (const [g, m] of [[parts.body, steel], [parts.glass, glass], [parts.under, dark], [parts.stripe, stripe]] as const) {
         const mesh = new THREE.Mesh(g, m);
         mesh.castShadow = true;
@@ -84,8 +155,6 @@ export class Train {
         face.position.z = (end * this.car) / 2;
         car.add(face);
       }
-      this.cars.push(car);
-      this.group.add(car);
     }
     // lay the trail backwards from the front
     const back: Spot = { ...start, dir: start.dir === 1 ? -1 : 1 };
@@ -169,15 +238,16 @@ export class Train {
       this.notch = -4;
       return;
     }
-    const next = this.track.nextStop(this.middle, 1500, this.served);
+    // far enough to begin slowing from the fastest it runs
+    const next = this.track.nextStop(this.middle, Math.max(1500, this.cruise ** 2 / (2 * this.slowing) + 500), this.served);
     const ahead = next ? next.distance : Infinity;
     // short of a train in front by twenty metres
-    const allowed = Math.min(this.cruise, this.limit, Math.sqrt(2 * SLOWING * Math.max(0, Math.min(ahead, this.room - 20))));
+    const allowed = Math.min(this.cruise, this.limit, Math.sqrt(2 * this.slowing * Math.max(0, Math.min(ahead, this.room - 20))));
     this.notch = this.speed > allowed + 0.3 ? -Math.min(BRAKE, 2 + Math.round((this.speed - allowed) * 2)) : this.speed < allowed - 1.5 ? 4 : 0;
     if (this.room <= 20) this.notch = -BRAKE;
     if (next && ahead < APPROACH && this.room > 20) {
       // down evenly to the mark, creeping the last of the way, so that it comes to rest without a jolt
-      const held = Math.max(CREEP, Math.sqrt(2 * SLOWING * Math.max(0, ahead)));
+      const held = Math.max(CREEP, Math.sqrt(2 * this.slowing * Math.max(0, ahead)));
       this.approach = this.speed > held ? Math.max(held, this.speed - 1.5 * dt) : Math.min(held, this.speed + 0.5 * dt);
       this.notch = -2;
     }

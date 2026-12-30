@@ -4,7 +4,7 @@
  * cells along the way that are missing are downloaded.
  */
 import { CLAT, CLON, cellKey, chosenStart, currentStart, listCells, runFrom } from './cells';
-import { CAR_COUNTS, TRAIN_COLORS, TRAIN_SPEEDS, setTrainCars, setTrainColor, setTrainSpeed, trainCars, trainColor, trainSpeed } from './color';
+import { CAR_COUNTS, LONG_COUNTS, LONG_SPEEDS, TRAIN_COLORS, TRAIN_SPEEDS, byShinkansen, longCars, longSpeed, setTrainCars, setTrainColor, setTrainSpeed, trainCars, trainColor, trainSpeed } from './color';
 import { along, cellsAlong, findRoute, preferred, stationsAlong, type Route } from './route';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -124,7 +124,8 @@ async function main() {
         if (!cells.get(`${i}_${j}`)?.names) lacking.push(`${i}_${j}`);
     // one leg after another, through each station in turn
     const whole: Route = { path: [], km: 0, names: [] };
-    const weight = preferred(cells.values(), chosen.map((s) => [s.lat, s.lon]));
+    // along the Shinkansen if asked, leaving it only where there is no other way
+    const weight = byShinkansen.get() ? (name: string) => (name.includes('新幹線') ? 1 : 20) : preferred(cells.values(), chosen.map((s) => [s.lat, s.lon]));
     for (let n = 1; n < chosen.length; n++) {
       const a = chosen[n - 1], b = chosen[n], leg = findRoute(cells.values(), [a.lat, a.lon], [b.lat, b.lon], weight);
       if (!leg) return;
@@ -358,6 +359,23 @@ async function main() {
   for (const kmh of TRAIN_SPEEDS) speed.add(new Option(`${kmh} km/h`, String(kmh)));
   speed.value = String(trainSpeed());
   speed.onchange = () => setTrainSpeed(Number(speed.value));
+  // the Shinkansen has its own
+  const fill = (id: string, among: number[], kept: typeof longCars, unit: string) => {
+    const list = $<HTMLSelectElement>(id);
+    for (const v of among) list.add(new Option(`${v}${unit}`, String(v)));
+    list.value = String(kept.get());
+    list.onchange = () => kept.set(Number(list.value));
+  };
+  fill('longcars', LONG_COUNTS, longCars, '両');
+  fill('longspeed', LONG_SPEEDS, longSpeed, ' km/h');
+  const by = $<HTMLInputElement>('shinkansen');
+  by.checked = !!byShinkansen.get();
+  by.onchange = () => {
+    byShinkansen.set(Number(by.checked));
+    plan();
+    panel();
+    redraw();
+  };
 
   // the last run again, if there was one and its map is still here
   const last = chosenStart();
@@ -389,7 +407,7 @@ async function main() {
     // with a destination, only the stations of that section are offered in the game
     const near = b && route ? stationsAlong(route.path, [...cells.values()].flatMap((c) => c.stations)) : [];
     const stops = b && route ? [...new Set([a.name, ...near, ...chosen.slice(1, -1).map((c) => c.name).filter((n) => !near.includes(n)), b.name])] : undefined;
-    runFrom({ name: a.name, lat: a.lat, lon: a.lon, toward: b?.name, aim: route ? along(route.path, 2000) : undefined, line: route?.names[0], stops, way: b && route ? cellsAlong(route.path) : undefined });
+    runFrom({ name: a.name, lat: a.lat, lon: a.lon, toward: b?.name, aim: route ? along(route.path, 2000) : undefined, line: (byShinkansen.get() && route?.names.find((n) => n.includes('新幹線'))) || route?.names[0], stops, way: b && route ? cellsAlong(route.path) : undefined });
   };
 
   panel();

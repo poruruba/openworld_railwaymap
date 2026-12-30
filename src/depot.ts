@@ -46,7 +46,7 @@ export class Depot {
       return found.size;
     };
     // the running lines, for the colour of the line a yard belongs to
-    const lines = track.edges.filter((e) => e.main && e.name && !e.tram);
+    const lines = track.edges.filter((e) => e.main && e.name && !e.tram && !e.shinkansen);
     const colorAt = (x: number, z: number) => {
       let best = Infinity, name = '';
       for (const e of lines)
@@ -118,7 +118,7 @@ export class Depot {
     for (const e of this.track.edges) for (const n of [e.a, e.b]) (at.get(n) ?? at.set(n, []).get(n)!).push(e);
     const usable = (e: Edge) => {
       const k = e.x.length >> 1;
-      return !e.main && !e.tram && !e.stops.length && !e.bays.length && e.y[k] - area.height(e.x[k], e.z[k]) > -4;
+      return !e.main && !e.tram && !e.shinkansen && !e.stops.length && !e.bays.length && e.y[k] - area.height(e.x[k], e.z[k]) > -4;
     };
     /** The piece that carries on beyond a node, where there is no choice of ways. */
     const next = (edge: Edge, node: number) => {

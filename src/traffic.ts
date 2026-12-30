@@ -97,7 +97,9 @@ export class Traffic {
   /** Metres of clear track ahead of a train, going the straight way. */
   private room(train: Train, body: { train: Train; points: Point[] }[]) {
     const spot = { ...train.spot }, p = { x: 0, y: 0, z: 0 };
-    for (let d = 5; d <= LOOK; d += 5) {
+    // a fast train has to look as far as it needs to stop
+    const look = Math.max(LOOK, train.speed ** 2 / 1.2 + 60);
+    for (let d = 5; d <= look; d += 5) {
       const open = this.track.advance(spot, 5);
       this.track.point(spot.edge, spot.s, p);
       for (const other of body)
@@ -117,10 +119,11 @@ export class Traffic {
     const spot: Spot = { edge: start.edge, s: start.s, dir: this.back.get(start.edge) ?? this.keepLeft(start.edge, start.s) };
     if (this.meets(spot)) return;
     // there must be track for the whole train behind its front
-    if (!this.track.advance({ ...spot, dir: spot.dir === 1 ? -1 : 1 }, start.edge.tram ? 20 : 170)) return;
+    if (!this.track.advance({ ...spot, dir: spot.dir === 1 ? -1 : 1 }, start.edge.tram ? 20 : start.edge.shinkansen ? 420 : 170)) return;
     const train = new Train(this.track, spot);
     train.auto = true;
     train.speed = 12;
+    if (start.edge.shinkansen) train.cruise = 160 / 3.6;
     this.trains.push({ train, stood: 0 });
     this.group.add(train.group);
     const points: Point[] = [];

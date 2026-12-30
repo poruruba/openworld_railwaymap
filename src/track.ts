@@ -8,6 +8,7 @@ import { round } from './round';
 
 export const STEP = 5;
 const GRADE = 0.033;
+const LONG_GRADE = 0.02; // the Shinkansen climbs more gently
 const STOREY = 7; // a viaduct above the ground
 // The map's layers say what is above what, not how high: the crossings keep the order, so each further layer adds little.
 const HIGHER = 2.5;
@@ -23,6 +24,8 @@ const [BRIDGE, TUNNEL, EMBANKMENT, CUTTING, IS_VIADUCT, TRAM, STREET] = [1, 2, 4
 
 /** How far a platform reaches each way from a calling point: room for the six cars trains have. */
 export const PLATFORM_HALF = 61;
+const SHINKANSEN_HALF = 201; // sixteen cars of 25 m
+export const platformHalf = (e: Edge) => (e.tram ? 12 : e.shinkansen ? SHINKANSEN_HALF : PLATFORM_HALF);
 export interface Edge {
   id: number;
   a: number;
@@ -30,6 +33,8 @@ export interface Edge {
   level: number;
   main: boolean;
   tram: boolean;
+  /** Standard gauge, long platforms and its own trains. */
+  shinkansen: boolean;
   /** Laid in the road: no ballast, rails level with the surface. */
   street: boolean;
   name: string;
@@ -73,15 +78,53 @@ export class Track {
         x[k] = p[j * 2] + (p[j * 2 + 2] - p[j * 2]) * t;
         z[k] = p[j * 2 + 1] + (p[j * 2 + 3] - p[j * 2 + 1]) * t;
       }
-      const edge = { id: i, a: e.a, b: e.b, level: e.l, main: e.k === 1, tram: !!(e.f & TRAM), street: !!(e.f & STREET), name: e.n, x, y, z, s, length, stops: [], bays: [] };
+      const edge = { id: i, a: e.a, b: e.b, level: e.l, main: e.k === 1, tram: !!(e.f & TRAM), street: !!(e.f & STREET), shinkansen: e.n.includes('新幹線'), name: e.n, x, y, z, s, length, stops: [], bays: [] };
       this.edges.push(edge);
       (this.at[e.a] ??= []).push(i);
       (this.at[e.b] ??= []).push(i);
     }
+    this.ease();
     this.stations(net);
     this.turnIns();
     this.platforms();
     this.heights(area, net, edits);
+  }
+
+  /**
+   * The map's points wander a little either side of the true line, which shows at speed. Each sample of a Shinkansen
+   * line is drawn towards the middle of its neighbours, over and over. Points and ends of the line stay put.
+   */
+  private ease() {
+    const lines = this.edges.filter((e) => e.shinkansen);
+    // one point for each node and each inner sample
+    const x: number[] = [], z: number[] = [], beside: number[][] = [], at = new Map<number, number>();
+    const add = (px: number, pz: number) => (beside.push([]), z.push(pz), x.push(px) - 1);
+    const ids = lines.map((e) => {
+      const node = (n: number, k: number) => at.get(n) ?? (at.set(n, add(e.x[k], e.z[k])), x.length - 1);
+      return Array.from(e.x, (_v, k) => (k === 0 ? node(e.a, k) : k === e.x.length - 1 ? node(e.b, k) : add(e.x[k], e.z[k])));
+    });
+    for (const id of ids)
+      for (let k = 1; k < id.length; k++) beside[id[k - 1]].push(id[k]), beside[id[k]].push(id[k - 1]);
+    // all at once, a little each round: how far this many rounds reach is what limits how far the line moves (under a
+    // metre on a curve of 500 m radius)
+    let px = Float64Array.from(x), pz = Float64Array.from(z), nx = px.slice(), nz = pz.slice();
+    for (let round = 0; round < 60; round++) {
+      for (let v = 0; v < x.length; v++) {
+        if (beside[v].length !== 2) continue;
+        const [a, b] = beside[v];
+        nx[v] = px[v] / 2 + (px[a] + px[b]) / 4;
+        nz[v] = pz[v] / 2 + (pz[a] + pz[b]) / 4;
+      }
+      [px, nx] = [nx, px];
+      [pz, nz] = [nz, pz];
+    }
+    lines.forEach((e, i) => {
+      for (let k = 0; k < e.x.length; k++) {
+        (e.x[k] = px[ids[i][k]]), (e.z[k] = pz[ids[i][k]]);
+        if (k) e.s[k] = e.s[k - 1] + Math.hypot(e.x[k] - e.x[k - 1], e.z[k] - e.z[k - 1]);
+      }
+      e.length = e.s[e.s.length - 1];
+    });
   }
 
   /**
@@ -102,9 +145,9 @@ export class Track {
       ids[ids.length - 1] = node(e.b);
       id.push(ids);
     }
-    const from: number[] = [], to: number[] = [], len: number[] = [];
+    const from: number[] = [], to: number[] = [], len: number[] = [], grade: number[] = [];
     this.edges.forEach((e, i) => {
-      for (let k = 1; k < e.x.length; k++) from.push(id[i][k - 1]), to.push(id[i][k]), len.push(e.s[k] - e.s[k - 1]);
+      for (let k = 1; k < e.x.length; k++) from.push(id[i][k - 1]), to.push(id[i][k]), len.push(e.s[k] - e.s[k - 1]), grade.push(e.shinkansen ? LONG_GRADE : GRADE);
     });
 
     // how long the bridge or tunnel is that each piece of one is part of
@@ -162,6 +205,7 @@ export class Track {
         else if (f & BRIDGE) weight = 0; // a short bridge holds the line of what is on both sides of it
         else if (f & TRAM) weight = 0.3; // trams follow the lie of the land more closely
         // where pieces meet, the one on the ground has the say
+        if (e.shinkansen) weight *= 0.4; // it does not follow the lie of the land so closely
         if (!seen[v] || e.level === 0) (ground[v] = g), (like[v] = want), (pull[v] = weight), (seen[v] = 1);
       }
       for (const [s, h] of net.edges[i].lo ?? []) {
@@ -186,12 +230,12 @@ export class Track {
     const spread = (limit: Float32Array, sign: 1 | -1) => {
       for (let changed = true, round = 0; changed && round < 300; round++) {
         changed = false;
-        const pass = (a: number, b: number, d: number) => {
-          const v = limit[a] + sign * GRADE * d;
+        const pass = (a: number, b: number, d: number, steep: number) => {
+          const v = limit[a] + sign * steep * d;
           if (sign > 0 ? v < limit[b] - 0.01 : v > limit[b] + 0.01) (limit[b] = v), (changed = true);
         };
-        for (let k = 0; k < from.length; k++) pass(from[k], to[k], len[k]);
-        for (let k = from.length - 1; k >= 0; k--) pass(to[k], from[k], len[k]);
+        for (let k = 0; k < from.length; k++) pass(from[k], to[k], len[k], grade[k]);
+        for (let k = from.length - 1; k >= 0; k--) pass(to[k], from[k], len[k], grade[k]);
       }
       return limit;
     };
@@ -199,7 +243,7 @@ export class Track {
     // platforms are level: the samples each side of a calling point share their height
     const platforms: number[][] = [];
     this.edges.forEach((e, i) => {
-      for (const q of e.bays) platforms.push(Array.from(id[i]).filter((_v, k) => Math.abs(e.s[k] - q.s) < (e.tram ? 15 : 100)));
+      for (const q of e.bays) platforms.push(Array.from(id[i]).filter((_v, k) => Math.abs(e.s[k] - q.s) < (e.tram ? 15 : e.shinkansen ? 230 : 100)));
     });
     const sample = (i: number, s: number) => id[i][Math.round((Math.max(0, Math.min(this.edges[i].length, s)) / this.edges[i].length) * (id[i].length - 1))];
 
@@ -255,9 +299,22 @@ export class Track {
         const at = group.map((q) => y[sample(q.i, q.s)]), top = Math.max(...at), step = top - Math.min(...at);
         if (step < 0.3 || step > 5.5) continue; // more than that is one floor above another
         for (const q of group)
-          for (let k = 0; k < id[q.i].length; k++) if (Math.abs(this.edges[q.i].s[k] - q.s) < PLATFORM_HALF) lo[id[q.i][k]] = Math.max(lo[id[q.i][k]], top);
+          for (let k = 0; k < id[q.i].length; k++) if (Math.abs(this.edges[q.i].s[k] - q.s) < platformHalf(this.edges[q.i])) lo[id[q.i][k]] = Math.max(lo[id[q.i][k]], top);
       }
     }
+    // and the Shinkansen's humps and dips are drawn out further, within the same bounds; its platforms stay level
+    const floor = spread(lo.slice(), -1), ceil = spread(hi.slice(), 1), level = new Set(platforms.flat());
+    const near = new Map<number, number[]>();
+    for (let k = 0; k < from.length; k++)
+      if (grade[k] === LONG_GRADE) {
+        (near.get(from[k]) ?? near.set(from[k], []).get(from[k])!).push(to[k]);
+        (near.get(to[k]) ?? near.set(to[k], []).get(to[k])!).push(from[k]);
+      }
+    for (let round = 0; round < 600; round++)
+      for (const [v, n] of near) {
+        if (n.length !== 2 || forced[v] || level.has(v) || floor[v] > ceil[v]) continue;
+        y[v] = Math.max(floor[v], Math.min(ceil[v], (y[n[0]] + y[n[1]]) / 2));
+      }
     this.edges.forEach((e, i) => {
       for (let k = 0; k < e.x.length; k++) e.y[k] = y[id[i][k]] + (e.street ? 0.08 : 0.35);
     });
@@ -375,6 +432,7 @@ export class Track {
           for (let j = -1; j <= 1; j++)
             for (const [e, k] of grid.get(key(x + i * 50, z + j * 50)) ?? []) {
               const d = Math.hypot(e.x[k] - x, e.z[k] - z);
+              if (e.shinkansen && !exact) continue;
               const to = e.main ? best : side;
               if (d < reach && d < (to.get(e)?.[0] ?? Infinity)) to.set(e, [d, e.s[k]]);
             }
@@ -440,7 +498,7 @@ export class Track {
     for (const e of this.edges)
       for (const q of e.stops)
         for (const dir of [1, -1] as const) {
-          const reach = e.tram ? 12 : PLATFORM_HALF, spot: Spot = { edge: e, s: q.s, dir };
+          const reach = platformHalf(e), spot: Spot = { edge: e, s: q.s, dir };
           for (let gone = 2; gone <= reach && this.advance(spot, 2); gone += 2) {
             if (!spot.edge.bays.some((b) => b.name === q.name)) spot.edge.bays.push({ s: spot.s - spot.dir * gone, name: q.name });
           }

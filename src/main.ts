@@ -2,7 +2,7 @@ import * as THREE from './engine';
 import { createRenderer } from './engine';
 import { chosenStart, currentStart } from './cells';
 import { Sound } from './sound';
-import { trainCars, trainColor, trainSpeed } from './color';
+import { longCars, longSpeed, trainCars, trainColor, trainSpeed } from './color';
 import { Depot } from './depot';
 import { Fuji } from './fuji';
 import { loadArea } from './world';
@@ -176,10 +176,11 @@ async function main() {
       spot = { edge, s, dir: 1 };
       if (!track.advance({ ...spot }, 300)) spot.dir = -1; // at the end of a line, face the way it goes
     }
-    const cars = spot.edge.tram ? 1 : trainCars();
-    track.advance(spot, spot.edge.tram ? 6.7 : cars * 10); // the middle of the train at the mark
-    train = new Train(track, spot, cars, trainColor());
-    train.cruise = trainSpeed() / 3.6;
+    const long = spot.edge.shinkansen;
+    const cars = spot.edge.tram ? 1 : long ? longCars.get() : trainCars();
+    track.advance(spot, spot.edge.tram ? 6.7 : cars * (long ? 12.5 : 10)); // the middle of the train at the mark
+    train = new Train(track, spot, cars, long ? trainColor(0x1d5fc4) : trainColor());
+    train.cruise = (long ? longSpeed.get() : trainSpeed()) / 3.6;
     if (!turning) traffic.clear(), roadCars.clear();
     traffic.keepOff(train.spot, shuttle ? bound(dest) : null);
     scene.add(train.group);
@@ -296,7 +297,8 @@ async function main() {
       train.along(1.2, a);
       train.along(-0.1, b);
       const f = { x: 0, y: 0, z: 0 };
-      train.along(16, f);
+      // the way ahead is taken over a longer piece at speed, so that small bends do not shake the view
+      train.along(train.shinkansen ? 40 : 16, f);
       const dx = a.x - f.x, dz = a.z - f.z, d = Math.hypot(dx, dz) || 1;
       camera.position.set(a.x + (dx / d) * 0.6, a.y + 2.7, a.z + (dz / d) * 0.6);
       camera.lookAt(a.x + (dx / d) * 30, a.y + 2.1 + ((a.y - f.y) / d) * 30, a.z + (dz / d) * 30);
@@ -308,7 +310,7 @@ async function main() {
     } else if (view === 3) {
       // stand beside the line ahead and watch the train come by
       train.along(train.length / 2, a);
-      if (Math.hypot(beside.x - a.x, beside.z - a.z) > 320) {
+      if (Math.hypot(beside.x - a.x, beside.z - a.z) > 200 + train.length) {
         const spot = { ...train.spot };
         track.advance(spot, 130);
         track.point(spot.edge, spot.s, b);
@@ -337,7 +339,7 @@ async function main() {
     $('mode').textContent = train.auto ? (shuttle ? '自動運転（往復）' : '自動運転') : '手動運転';
     $('mode').classList.toggle('on', train.auto);
     $('clock').textContent = `${env.clock}　${WEATHER_LABEL[env.weather]}`;
-    const next = track.nextStop(train.middle, 6000, train.leftBehind);
+    const next = track.nextStop(train.middle, 30000, train.leftBehind);
     const d = next ? Math.round(next.distance) : 0; // to where the middle of the train is at the mark
     $('next').innerHTML = next ? `次は <b>${next.name}</b>　${d > 1000 ? (d / 1000).toFixed(1) + ' km' : Math.max(0, d) + ' m'}${Math.abs(d) < 6 && train.speed < 0.2 ? '　停車位置ぴったり' : ''}` : 'この先に駅はありません';
   };

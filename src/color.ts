@@ -5,9 +5,9 @@ export const TRAIN_COLORS: [string, number][] = [
 ];
 const KEY = 'railway.color';
 
-export function trainColor() {
+export function trainColor(otherwise = TRAIN_COLORS[0][1]) {
   const kept = Number(localStorage.getItem(KEY) ?? NaN);
-  return TRAIN_COLORS.some(([, c]) => c === kept) ? kept : TRAIN_COLORS[0][1];
+  return TRAIN_COLORS.some(([, c]) => c === kept) ? kept : otherwise;
 }
 
 export const setTrainColor = (color: number) => localStorage.setItem(KEY, String(color));
@@ -33,3 +33,17 @@ export function trainSpeed() {
 }
 
 export const setTrainSpeed = (kmh: number) => localStorage.setItem(SPEED, String(kmh));
+
+/** The same two choices for the Shinkansen, and whether the map page looks for the way along it. */
+export const LONG_COUNTS = [8, 12, 16];
+export const LONG_SPEEDS = [210, 240, 270, 285];
+const choice = (key: string, among: number[], otherwise: number) => ({
+  get: () => {
+    const kept = Number(localStorage.getItem(key) ?? NaN);
+    return among.includes(kept) ? kept : otherwise;
+  },
+  set: (v: number) => localStorage.setItem(key, String(v)),
+});
+export const longCars = choice('railway.longcars', LONG_COUNTS, 16);
+export const longSpeed = choice('railway.longspeed', LONG_SPEEDS, 285);
+export const byShinkansen = choice('railway.shinkansen', [0, 1], 0);
