@@ -19,7 +19,7 @@ import { Traffic } from './traffic';
 import { BRAKE, POWER, Train, setTrainLights } from './train';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
-const VIEWS = ['前面', '運転席', '後ろから', '沿線', '空から', '右の車窓から', '左の車窓から'];
+const VIEWS = ['前面', '運転席', '後ろから', '沿線', '空から', '右の車窓から', '左の車窓から', '真上から'];
 
 async function main() {
   // a run begins with a choice made on the map page
@@ -338,6 +338,16 @@ async function main() {
       const c = Math.cos(orbit.pitch) * orbit.far;
       const x = a.x + Math.sin(orbit.yaw) * c, z = a.z + Math.cos(orbit.yaw) * c;
       camera.position.set(x, Math.max(a.y + Math.sin(orbit.pitch) * orbit.far + 4, scenery.ground(x, z) + 3), z);
+      camera.lookAt(a.x, a.y, a.z);
+    } else if (view === 7) {
+      // straight down, the way ahead up the screen: the wheel sets how high
+      const mid = middleOfRidden();
+      train.along(mid, a);
+      train.along(Math.max(0, mid - 20), b);
+      const f = train.along(mid + 20, { x: 0, y: 0, z: 0 });
+      const dx = b.x - f.x, dz = b.z - f.z, d = Math.hypot(dx, dz) || 1;
+      // a hair behind: looking exactly down, there would be nothing to say which way is up
+      camera.position.set(a.x - (dx / d) * orbit.far * 0.001, a.y + orbit.far, a.z - (dz / d) * orbit.far * 0.001);
       camera.lookAt(a.x, a.y, a.z);
     } else {
       const side = windowSide(), mid = middleOfRidden();
