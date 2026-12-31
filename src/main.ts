@@ -2,6 +2,7 @@ import * as THREE from './engine';
 import { createRenderer } from './engine';
 import { chosenStart, currentStart } from './cells';
 import { Sound } from './sound';
+import { Announce } from './announce';
 import { longCars, longSpeed, trainCars, trainColor, trainSpeed } from './color';
 import { Depot } from './depot';
 import { Fuji } from './fuji';
@@ -167,8 +168,11 @@ async function main() {
   const shuttle = !!section && section.length > 1;
   let dest = '';
   let train!: Train;
+  // sound may start only after a key or a click
+  const sound = new Sound(), announce = new Announce(track, () => sound.on);
   const startAt = (name: string, turning = false) => {
     if (train) scene.remove(train.group);
+    announce.reset();
     if (shuttle) dest = name === section![section!.length - 1] ? section![0] : section![section!.length - 1];
     let spot = bound(name);
     if (!spot) {
@@ -187,10 +191,10 @@ async function main() {
   };
   startAt(list.value);
 
-  // ---------------- sound: it may start only after a key or a click
-  const sound = new Sound();
+  // ---------------- sound
   for (const kind of ['keydown', 'pointerdown']) window.addEventListener(kind, () => sound.wake());
-  document.addEventListener('visibilitychange', () => sound.pause(document.hidden));
+  document.addEventListener('visibilitychange', () => (sound.pause(document.hidden), document.hidden && announce.hush()));
+  window.addEventListener('pagehide', () => announce.hush()); // the voice would go on into the next page
 
   // ---------------- controls
   let view = 0, help = true;
@@ -370,7 +374,8 @@ async function main() {
     env.sheltered = area.height(front.x, front.z) - front.y > 6;
     // the other trains are heard from the eye when it is on board, and from the front of the train otherwise
     const ear = view <= 1 || windowSide() ? camera.position : front;
-    sound.update(dt, train.speed, train.notch, env.sheltered, env.rain, traffic.passing(ear, train));
+    sound.update(dt, train.speed, train.notch, env.sheltered, env.rain, traffic.passing(ear, train), train.shinkansen);
+    announce.update(dt, train, dest);
     if (shuttle && train.leaving === dest) {
       // over to the track that goes back, as a train does at the end of its run
       const there = dest;

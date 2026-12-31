@@ -6,6 +6,7 @@
 const KEY = 'railway.sound';
 const JOINT = 25; // metres of rail between joints
 const WHEELS = 2.1; // metres between the axles of a bogie
+const PASSING = 0.4; // how loud a train going by is
 
 export class Sound {
   on = localStorage.getItem(KEY) !== 'off';
@@ -89,13 +90,15 @@ export class Sound {
   }
 
   /** `speed` in m/s, `notch` as the handle stands, `rain` from 0 (none) to 1. */
-  update(dt: number, speed: number, notch: number, tunnel: boolean, rain: number, pass: { level: number; speed: number; long: boolean } | null) {
+  update(dt: number, speed: number, notch: number, tunnel: boolean, rain: number, pass: { level: number; speed: number; long: boolean } | null, long = false) {
     const ctx = this.ctx;
     if (!ctx || !this.on) return;
     const now = ctx.currentTime, fast = Math.min(1, speed / 45), set = (p: AudioParam, v: number) => p.setTargetAtTime(v, now, 0.12);
-    set(this.rumble.gain.gain, speed < 0.3 ? 0 : (0.15 + fast * 0.75) * (tunnel ? 1.7 : 1));
+    // a Shinkansen is well shut against noise: the faster it goes, the more of the running is kept out, up to 45%
+    const inside = long ? 1 - 0.45 * Math.min(1, speed / 55) : 1;
+    set(this.rumble.gain.gain, speed < 0.3 ? 0 : (0.15 + fast * 0.75) * (tunnel ? 1.7 : 1) * inside);
     set(this.rumble.tone.frequency, 120 + speed * 14);
-    set(this.air.gain, fast * fast * (tunnel ? 0.5 : 0.22));
+    set(this.air.gain, fast * fast * (tunnel ? 0.5 : 0.22) * inside);
     set(this.echo.gain, tunnel ? 0.8 : 0);
     set(this.rain.gain, tunnel ? 0 : rain * 0.2);
     // the motors sing while they pull, and again while they hold the train back
@@ -109,17 +112,17 @@ export class Sound {
     if (this.run < JOINT) return;
     this.run %= JOINT;
     const gap = WHEELS / Math.max(speed, 3);
-    for (const [at, strength] of [[0, 1], [gap, 0.75]]) this.knock(now + at, strength * (0.25 + fast * 0.35));
+    for (const [at, strength] of [[0, 1], [gap, 0.75]]) this.knock(now + at, strength * (0.25 + fast * 0.35) * inside);
   }
 
   /** A train going past: a rush of air, higher and louder the faster, and the beat of its wheels. */
   private goBy(dt: number, now: number, pass: { level: number; speed: number; long: boolean } | null) {
     const fast = pass ? Math.min(1, pass.speed / 110) : 0;
-    this.by.gain.gain.setTargetAtTime(pass ? pass.level * (0.35 + fast * 0.9) : 0, now, pass ? 0.05 : 0.18);
+    this.by.gain.gain.setTargetAtTime(pass ? pass.level * (0.35 + fast * 0.9) * PASSING : 0, now, pass ? 0.05 : 0.18);
     if (!pass) return void (this.alongside = false);
     this.by.tone.frequency.setTargetAtTime((pass.long ? 500 : 750) + fast * 700, now, 0.1);
     // the thump of the air as the noses meet: a Shinkansen's is the heavier
-    if (!this.alongside) this.knock(now, pass.level * (0.3 + fast) * (pass.long ? 1.6 : 0.8), pass.long ? 110 : 260, 0.35);
+    if (!this.alongside) this.knock(now, pass.level * (0.3 + fast) * (pass.long ? 1.6 : 0.8) * PASSING,pass.long ? 110 : 260, 0.35);
     this.alongside = true;
     // the wheels going by: a long car's come less often
     this.passed += pass.speed * dt;
@@ -127,7 +130,7 @@ export class Sound {
     if (this.passed < car) return;
     this.passed %= car;
     const gap = WHEELS / pass.speed;
-    for (const at of [0, gap]) this.knock(now + at, pass.level * (pass.long ? 0.3 : 0.6), pass.long ? 320 : 600);
+    for (const at of [0, gap]) this.knock(now + at, pass.level * (pass.long ? 0.3 : 0.6) * PASSING,pass.long ? 320 : 600);
   }
 
   private knock(at: number, strength: number, pitch = 420, lasts = 0.09) {
