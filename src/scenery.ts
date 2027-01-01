@@ -147,6 +147,24 @@ export class Scenery {
     return hit;
   }
 
+  /**
+   * Whether a roof `half` metres each way from (x, z) would stand in another track: beside it, or on a viaduct a little
+   * above, which the platform below does not have to keep clear of but its roof does.
+   */
+  private roofHits(e: Edge, k: number, x: number, z: number, half: number) {
+    let hit = false;
+    this.around(x, z, half + 8, ({ e: o, k: j }) => {
+      if (hit || o === e || j + 1 >= o.x.length) return;
+      const dy = o.y[j] - e.y[k];
+      if (dy < -2 || dy > 9) return;
+      const ax = o.x[j], az = o.z[j], dx = o.x[j + 1] - ax, dz = o.z[j + 1] - az;
+      const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz || 1)));
+      // a train reaches 1.5 m to each side of its track
+      if (Math.hypot(x - ax - dx * t, z - az - dz * t) < half + 1.4) hit = true;
+    });
+    return hit;
+  }
+
   /** How far to one side of a piece of track the nearest other track at about its height comes (up to 8 m). */
   private room(e: Edge, k: number, side: number) {
     const dx = e.x[k + 1] - e.x[k], dz = e.z[k + 1] - e.z[k], d = Math.hypot(dx, dz) || 1;
@@ -652,10 +670,11 @@ export class Scenery {
             g.rotateY(Math.atan2(dx, dz));
             g.translate(x, e.y[k] + 0.55, z);
           }
-          (Math.abs(e.s[k] - stop.s) < (e.shinkansen ? 150 : 60) ? roofed : slabs).push(slab);
+          const covered = Math.abs(e.s[k] - stop.s) < (e.shinkansen ? 150 : 60) && !this.roofHits(e, k, x + nx * 0.1, z + nz * 0.1, w / 2 + 0.2);
+          (covered ? roofed : slabs).push(slab);
           lines.push(line);
           // a roof over the middle of the platform, on posts, with the station's name hung under it
-          if (Math.abs(e.s[k] - stop.s) < (e.shinkansen ? 150 : 60)) {
+          if (covered) {
             const roof = new THREE.BoxGeometry(w + 0.4, 0.18, d + 0.15).toNonIndexed();
             roof.rotateY(Math.atan2(dx, dz));
             roof.translate(x + nx * 0.1, e.y[k] + 4.7, z + nz * 0.1);

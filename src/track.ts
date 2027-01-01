@@ -228,15 +228,22 @@ export class Track {
 
     // what was set by hand stands, whatever the map and the crossings say
     const forced = new Uint8Array(count);
-    for (const edit of edits)
-      for (const [e, k] of this.stretch(area, edit)) {
+    // Set to the ground, it is also a ceiling: the track beside it ramps down to it, instead of holding it up
+    const cap = new Float32Array(count).fill(1e9);
+    for (const edit of edits) {
+      const taken = this.stretch(area, edit);
+      const heights = edit.kind === 'ground' ? taken.map(([e, k]) => area.height(e.x[k], e.z[k])) : [];
+      for (const [e, k] of taken) {
         const v = id[e.id][k], g = area.height(e.x[k], e.z[k]);
+        // the highest ground close by, so that the track does not dive into a stream or a road cut on the way
+        cap[v] = edit.kind !== 'ground' ? 1e9 : 1 + taken.reduce((top, [o, j], n) => (Math.hypot(o.x[j] - e.x[k], o.z[j] - e.z[k]) < 40 ? Math.max(top, heights[n]) : top), g);
         like[v] = edit.kind === 'ground' ? g : edit.kind === 'viaduct' ? g + (edit.height ?? STOREY) : g - DEPTH;
         pull[v] = 0.6;
         lo[v] = -1e9;
-        hi[v] = 1e9;
+        hi[v] = cap[v];
         forced[v] = 1;
       }
+    }
 
     const spread = (limit: Float32Array, sign: 1 | -1) => {
       for (let changed = true, round = 0; changed && round < 300; round++) {
@@ -288,7 +295,7 @@ export class Track {
     const weight = new Float32Array(count);
     for (let pass = 0; pass < 3; pass++) {
       const floor = spread(lo.slice(), -1), ceil = spread(hi.slice(), 1);
-      const clamp = (v: number, h: number) => (forced[v] ? h : floor[v] > ceil[v] ? (floor[v] + ceil[v]) / 2 : Math.max(floor[v], Math.min(ceil[v], h)));
+      const clamp = (v: number, h: number) => (forced[v] ? Math.min(cap[v], h) : floor[v] > ceil[v] ? (floor[v] + ceil[v]) / 2 : Math.max(floor[v], Math.min(ceil[v], h)));
       for (let round = 0, rounds = pass ? 200 : 340; round < rounds; round++) {
         // towards the end the liked heights let go, and what is left is rounding the track off
         const settling = round >= rounds - 60;

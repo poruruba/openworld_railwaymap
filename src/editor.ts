@@ -10,8 +10,10 @@ import { Track, type Edge } from './track';
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const NEAR = 0.35; // pixels a metre from which buildings and roads are drawn
 
+/** A section of one line that has been picked. */
+type Sel = { x: number; z: number; edge: Edge; length: number };
 type Picked =
-  | { rail: { x: number; z: number; edge: Edge; length: number } }
+  | { rail: Sel; more?: Sel[] }
   | { road: { line: [number, number][]; length: number } };
 
 const REACH = 1500; // the furthest a stretch runs each way from where it was clicked, without a cut
@@ -152,7 +154,7 @@ async function main() {
     // what is picked, as far as the chosen length reaches
     if (picked && 'rail' in picked) {
       g.fillStyle = '#3df0ff';
-      for (const [e, k] of track.stretch(area, railEdit('ground'))) g.fillRect(X(e.x[k]) - 2, Y(e.z[k]) - 2, 4, 4);
+      for (const [e, k] of stretches()) g.fillRect(X(e.x[k]) - 2, Y(e.z[k]) - 2, 4, 4);
     } else if (picked) {
       g.strokeStyle = '#3df0ff';
       g.lineWidth = 3;
@@ -190,8 +192,10 @@ async function main() {
   };
 
   // ---------------- changes
-  const railEdit = (k: RailKind): RailEdit => {
-    const { x, z, edge, length } = (picked as { rail: { x: number; z: number; edge: Edge; length: number } }).rail;
+  /** Every section picked: the first, and those added to it with Shift. */
+  const chosen = (): Sel[] => (picked && 'rail' in picked ? [picked.rail, ...(picked.more ?? [])] : []);
+  const stretches = () => chosen().flatMap((sel) => track.stretch(area, railEdit('ground', sel)));
+  const railEdit = (k: RailKind, { x, z, edge, length }: Sel): RailEdit => {
     return { at: toGlobal(area, x, z), name: edge.name, level: edge.level, length, wide: $<HTMLInputElement>('wide').checked, kind: k };
   };
   const NAMES: Record<string, string> = { ground: '地上', viaduct: '高架', tunnel: 'トンネル', raised: '高架' };
@@ -207,7 +211,7 @@ async function main() {
   const covering = () => {
     if (!picked) return null;
     if ('rail' in picked) {
-      const here = new Set(track.stretch(area, railEdit('ground')).map(([e, k]) => `${e.id},${k}`));
+      const here = new Set(stretches().map(([e, k]) => `${e.id},${k}`));
       return {
         rail: (e: RailEdit) => track.stretch(area, e).filter(([edge, k]) => here.has(`${edge.id},${k}`)).length > 2,
         road: () => false,
@@ -262,7 +266,7 @@ async function main() {
   const change = (apply: () => void) => {
     if (picked) {
       // remember what was picked, for the 3D view
-      marked = 'rail' in picked ? { rail: true, line: track.stretch(area, railEdit('ground')).map(([e, k]) => [e.x[k], e.z[k]]) } : { rail: false, line: picked.road.line };
+      marked = 'rail' in picked ? { rail: true, line: stretches().map(([e, k]) => [e.x[k], e.z[k]]) } : { rail: false, line: picked.road.line };
     }
     const before = JSON.stringify(edits), rail = JSON.stringify(edits.rail), cuts = JSON.stringify(edits.cuts);
     apply();
@@ -282,7 +286,7 @@ async function main() {
       bounds = boxes();
       kind = kinds();
       // the same stretch of the new track
-      if (picked && 'rail' in picked) picked.rail.edge = track.edges[picked.rail.edge.id];
+      for (const sel of chosen()) sel.edge = track.edges[sel.edge.id];
       show();
       $('status').textContent = '';
       redraw();
@@ -292,10 +296,11 @@ async function main() {
   const show = () => {
     list();
     $('choose').hidden = !picked;
-    $('hint').textContent = mode === 'remove' ? '建物をクリックすると消えます。もう一度クリックすると戻ります。' : mode === 'cut' ? '線路か道路をクリックすると区切りが入ります。区切りをもう一度クリックすると消えます。' : picked ? '水色の部分の高さを選んでください。' : '線路か道路をクリックしてください。区切りから区切り（または分岐）までが選ばれます。';
+    $('hint').textContent = mode === 'remove' ? '建物をクリックすると消えます。もう一度クリックすると戻ります。' : mode === 'cut' ? '線路か道路をクリックすると区切りが入ります。区切りをもう一度クリックすると消えます。' : picked ? '水色の部分の高さを選んでください。Shift を押しながらクリックすると、区間を足したり外したりできます。' : '線路か道路をクリックしてください。区切りから区切り（または分岐）までが選ばれます。Shift を押しながらクリックすると、区間を足したり外したりできます。';
     if (!picked) return;
     const rail = 'rail' in picked;
-    $('what').textContent = 'rail' in picked ? `線路 ${picked.rail.edge.name || '(名前なし)'}　約${picked.rail.length}m` : `道路　約${picked.road.length}m`;
+    const many = chosen().length;
+    $('what').textContent = 'road' in picked ? `道路　約${picked.road.length}m` : many > 1 ? `線路 ${many}区間　合わせて約${chosen().reduce((sum, c) => sum + c.length, 0)}m` : `線路 ${picked.rail.edge.name || '(名前なし)'}　約${picked.rail.length}m`;
     $('railKinds').hidden = $('wideBox').hidden = !rail;
     $('roadKinds').hidden = $('wideRoadBox').hidden = rail;
     // the usual height is not the same for track and road
@@ -316,7 +321,18 @@ async function main() {
 
   // ---------------- the mouse
   let clicks = 0;
-  const pick = async (x: number, z: number) => {
+  /** The track whose line passes nearest: by the line, as the points of the track beside it may be nearer than its own. */
+  const railAt = (x: number, z: number, reach: number) => {
+    let best: { edge: Edge; k: number; d: number } | null = null;
+    for (const edge of track.edges)
+      for (let k = 0; k + 1 < edge.x.length; k++) {
+        const ax = edge.x[k], az = edge.z[k], dx = edge.x[k + 1] - ax, dz = edge.z[k + 1] - az;
+        const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz || 1))), d = Math.hypot(x - ax - dx * t, z - az - dz * t);
+        if (d < (best?.d ?? reach)) best = { edge, k: t < 0.5 ? k : k + 1, d };
+      }
+    return best;
+  };
+  const pick = async (x: number, z: number, add = false) => {
     if (mode === 'remove') {
       if (view.scale < NEAR) return void ($('status').textContent = '拡大してから建物をクリックしてください。');
       for (const t of visibleTiles())
@@ -336,11 +352,11 @@ async function main() {
     if (mode === 'cut') {
       const had = edits.cuts.findIndex((c) => {
         const [cx, cz] = toLocal(area, c.at);
-        return Math.hypot(cx - x, cz - z) < reach;
+        return Math.hypot(cx - x, cz - z) < 6 / view.scale; // on the dot itself, so that another can be put close by
       });
       if (had >= 0) return change(() => void edits.cuts.splice(had, 1));
     }
-    const rail = track.nearest(x, z, reach);
+    const rail = railAt(x, z, reach);
     let road: { d: number; x: number; z: number; a: string; b: string } | null = null;
     if (view.scale >= NEAR)
       for (const t of visibleTiles())
@@ -357,6 +373,20 @@ async function main() {
       if (onRail) return change(() => void edits.cuts.push({ at: toGlobal(area, rail!.edge.x[rail!.k], rail!.edge.z[rail!.k]), road: false }));
       if (road) return change(() => void edits.cuts.push({ at: toGlobal(area, road!.x, road!.z), road: true }));
       return;
+    }
+    // with Shift, another section of track joins what is picked, or one already there leaves it
+    if (add && picked && 'rail' in picked) {
+      clicks++;
+      if (!rail) return;
+      const all = chosen(), had = all.findIndex((sel) => track.stretch(area, railEdit('ground', sel)).some(([e, k]) => e.id === rail.edge.id && k === rail.k));
+      if (had >= 0) all.splice(had, 1);
+      else {
+        const s = track.section(rail.edge, rail.k, cutsOn(false), REACH);
+        all.push({ x: s.x, z: s.z, edge: s.edge, length: s.length });
+      }
+      picked = all.length ? { rail: all[0], more: all.slice(1) } : null;
+      show();
+      return redraw();
     }
     const asking = ++clicks;
     if (onRail) {
@@ -423,7 +453,7 @@ async function main() {
     redraw();
   });
   canvas.addEventListener('pointerup', (e) => {
-    if (e.button === 0 && moved < 5) void pick(view.x + (e.offsetX - canvas.clientWidth / 2) / view.scale, view.z + (e.offsetY - canvas.clientHeight / 2) / view.scale);
+    if (e.button === 0 && moved < 5) void pick(view.x + (e.offsetX - canvas.clientWidth / 2) / view.scale, view.z + (e.offsetY - canvas.clientHeight / 2) / view.scale, e.shiftKey);
   });
   canvas.addEventListener('wheel', (e) => {
     const dx = e.offsetX - canvas.clientWidth / 2, dz = e.offsetY - canvas.clientHeight / 2, before = view.scale;
@@ -439,7 +469,7 @@ async function main() {
   /** The last stretch picked: it stays marked in the 3D view after its height has been set. */
   let marked: { line: [number, number][]; rail: boolean } | null = null;
   const look = () => {
-    if (picked && 'rail' in picked) marked = { rail: true, line: track.stretch(area, railEdit('ground')).map(([e, k]) => [e.x[k], e.z[k]]) };
+    if (picked && 'rail' in picked) marked = { rail: true, line: stretches().map(([e, k]) => [e.x[k], e.z[k]]) };
     else if (picked) marked = { rail: false, line: picked.road.line };
     let { x, z } = view;
     // where the marked stretch is in sight, look at its middle
@@ -474,9 +504,9 @@ async function main() {
   $('wide').onchange = () => (list(), redraw());
   for (const button of document.querySelectorAll<HTMLButtonElement>('[data-rail]'))
     button.onclick = () => {
-      const made = railEdit(button.dataset.rail as RailKind);
-      made.height = chosenHeight(made.kind);
-      change(() => set(edits.rail, made));
+      // all of them at once, to be undone at once
+      const made = chosen().map((sel) => railEdit(button.dataset.rail as RailKind, sel));
+      change(() => made.forEach((edit) => set(edits.rail, { ...edit, height: chosenHeight(edit.kind) })));
     };
   for (const button of document.querySelectorAll<HTMLButtonElement>('[data-road]'))
     button.onclick = () => {
