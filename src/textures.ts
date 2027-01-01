@@ -34,6 +34,18 @@ const trackBed = (sleeper: string, rail: number) =>
     for (const s of [-1, 1]) g.fillRect(128 + s * rail - 9, 0, 18, 256);
   });
 
+/** Ballast alone, for the sides of a mountain line's bed. */
+const gravelled = () =>
+  canvasTexture(256, 256, (g) => {
+    g.fillStyle = '#6f675e';
+    g.fillRect(0, 0, 256, 256);
+    for (let k = 0; k < 14000; k++) {
+      const v = 70 + Math.floor(rnd() * 80);
+      g.fillStyle = `rgb(${v + 8},${v},${v - 8})`;
+      g.fillRect(rnd() * 256, rnd() * 256, 3, 3);
+    }
+  });
+
 const concrete = () =>
   canvasTexture(128, 128, (g) => {
     g.fillStyle = '#aaa59c';
@@ -144,6 +156,7 @@ export function materials() {
     facade,
     roof: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95 }),
     bed: new THREE.MeshStandardMaterial({ map: bedOf(), roughness: 0.95, side: both }),
+    gravel: new THREE.MeshStandardMaterial({ map: gravelled(), roughness: 0.95, side: both }),
     longBed: new THREE.MeshStandardMaterial({ map: longBedOf(), roughness: 0.95, side: both }),
     steel: new THREE.MeshStandardMaterial({ color: 0x8b8e92, roughness: 0.35, metalness: 0.85, side: both }),
     deck: new THREE.MeshStandardMaterial({ map: concrete(), roughness: 0.92, side: both }),

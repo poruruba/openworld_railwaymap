@@ -4,9 +4,9 @@ const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 const damp = (a: number, b: number, k: number, dt: number) => lerp(a, b, 1 - Math.exp(-k * dt));
 
-export type Weather = 'clear' | 'cloudy' | 'rain' | 'fog';
-export const WEATHER_LABEL: Record<Weather, string> = { clear: '晴れ', cloudy: '曇り', rain: '雨', fog: '霧' };
-const WEATHERS: Weather[] = ['clear', 'clear', 'clear', 'cloudy', 'cloudy', 'rain', 'fog'];
+export type Weather = 'fine' | 'clear' | 'cloudy' | 'rain' | 'fog';
+export const WEATHER_LABEL: Record<Weather, string> = { fine: '快晴', clear: '晴れ', cloudy: '曇り', rain: '雨', fog: '霧' };
+const WEATHERS: Weather[] = ['fine', 'fine', 'clear', 'clear', 'cloudy', 'cloudy', 'rain', 'fog'];
 
 const C = (h: number) => new THREE.Color(h);
 const DAY_TOP = C(0x2f77d0), DAY_HOR = C(0xb9d8f0);
@@ -28,6 +28,8 @@ export class Environment {
   weather: Weather = 'clear';
   private weatherTimer = 150;
   overcast = 0;
+  /** 1 = not a cloud in the sky */
+  private cloudless = 0;
   /** Under the ground: no rain falls here. */
   sheltered = false;
   rain = 0;
@@ -171,7 +173,8 @@ export class Environment {
     if (Number.isFinite(time)) this.time = ((time % 24) + 24) % 24;
     if (!(weather in WEATHER_LABEL)) return;
     this.setWeather(weather as Weather);
-    this.overcast = weather === 'clear' ? 0 : weather === 'cloudy' ? 0.7 : 1;
+    this.overcast = weather === 'fine' || weather === 'clear' ? 0 : weather === 'cloudy' ? 0.7 : 1;
+    this.cloudless = weather === 'fine' ? 1 : 0;
     this.rain = weather === 'rain' ? 1 : 0;
     this.fogAmt = weather === 'fog' ? 1 : weather === 'rain' ? 0.35 : 0;
   }
@@ -191,7 +194,8 @@ export class Environment {
     this.weatherTimer -= dt;
     if (this.weatherTimer <= 0) this.setWeather(WEATHERS[Math.floor(Math.random() * WEATHERS.length)]);
     const w = this.weather;
-    this.overcast = damp(this.overcast, w === 'clear' ? 0 : w === 'cloudy' ? 0.7 : 1, 0.35, dt);
+    this.overcast = damp(this.overcast, w === 'fine' || w === 'clear' ? 0 : w === 'cloudy' ? 0.7 : 1, 0.35, dt);
+    this.cloudless = damp(this.cloudless, w === 'fine' ? 1 : 0, 0.35, dt);
     this.rain = damp(this.rain, w === 'rain' ? 1 : 0, 0.4, dt);
     this.fogAmt = damp(this.fogAmt, w === 'fog' ? 1 : w === 'rain' ? 0.35 : 0, 0.3, dt);
 
@@ -208,11 +212,13 @@ export class Environment {
     const grey = GREY.clone().multiplyScalar(greyLevel);
     this.top.lerp(grey.clone().multiplyScalar(0.8), this.overcast * 0.85);
     this.hor.lerp(grey, this.overcast * 0.85);
+    // a deeper blue overhead with no cloud about
+    this.top.multiplyScalar(1 - 0.12 * this.cloudless * this.day);
     this.skyUniforms.top.value.copy(this.top);
     this.skyUniforms.horizon.value.copy(this.hor);
     this.skyUniforms.stars.value = this.night * (1 - this.overcast);
     this.skyUniforms.time.value += dt;
-    this.skyUniforms.cover.value = lerp(0.52, 1, this.overcast);
+    this.skyUniforms.cover.value = lerp(lerp(0.52, 1, this.overcast), -0.9, this.cloudless); // below zero: no clouds at all
     this.skyUniforms.cloudColor.value.copy(CLOUD_NIGHT).lerp(CLOUD_DAY, this.day).lerp(CLOUD_DUSK, dusk * 0.55).multiplyScalar(1 - this.overcast * 0.4);
 
     const up = elev >= 0;

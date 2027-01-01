@@ -186,6 +186,8 @@ async function main() {
     const cars = spot.edge.tram ? 1 : long ? longCars.get() : mountain ? MOUNTAIN_CARS : trainCars();
     track.advance(spot, spot.edge.tram ? 6.7 : cars * (long ? 12.5 : mountain ? (MOUNTAIN_CAR + 0.4) / 2 : 10)); // the middle of the train at the mark
     train = new Train(track, spot, cars, long ? trainColor(0x1d5fc4) : trainColor());
+    // it is at this station already: other calling marks of it just ahead are not the next stop
+    train.hold(name, 0);
     train.cruise = (long ? longSpeed.get() : mountain ? MOUNTAIN_SPEED : trainSpeed()) / 3.6;
     if (!turning) traffic.clear(), roadCars.clear();
     traffic.keepOff(train.spot, shuttle ? bound(dest) : null);

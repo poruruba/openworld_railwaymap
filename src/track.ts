@@ -10,7 +10,7 @@ export const STEP = 5;
 const GRADE = 0.033;
 const LONG_GRADE = 0.02; // the Shinkansen climbs more gently
 // and a mountain railway far more steeply: held to the others' grade it would stand high above the valley it climbs
-const MOUNTAIN_GRADE = 0.08;
+const MOUNTAIN_GRADE = 0.12;
 /** The names of the mountain railways: add others here. */
 export const MOUNTAIN = /登山|箱根鉄道|ケーブル/;
 const STOREY = 7; // a viaduct above the ground
@@ -29,9 +29,12 @@ const [BRIDGE, TUNNEL, EMBANKMENT, CUTTING, IS_VIADUCT, TRAM, STREET] = [1, 2, 4
 /** How far a platform reaches each way from a calling point: room for the six cars trains have. */
 export const PLATFORM_HALF = 61;
 const SHINKANSEN_HALF = 201; // sixteen cars of 25 m
-export const platformHalf = (e: Edge) => (e.tram ? 12 : e.shinkansen ? SHINKANSEN_HALF : PLATFORM_HALF);
+const MOUNTAIN_HALF = 16; // two cars of 15 m
+export const platformHalf = (e: Edge) => (e.tram ? 12 : e.shinkansen ? SHINKANSEN_HALF : MOUNTAIN.test(e.name) ? MOUNTAIN_HALF : PLATFORM_HALF);
 export interface Edge {
   id: number;
+  /** On a bridge or a viaduct, as the map has it. */
+  bridge: boolean;
   a: number;
   b: number;
   level: number;
@@ -58,7 +61,9 @@ export interface Edge {
 }
 
 /** A place on the track, facing one way: `s` metres from node a, moving towards b when dir is 1. */
-export interface Spot { edge: Edge; s: number; dir: 1 | -1 }
+/** `back`: the edge a train came in by before it turned back at a switchback, not to be taken again. */
+/** `via`: edges to keep to where the track forks, the route a train has been given. */
+export interface Spot { edge: Edge; s: number; dir: 1 | -1; back?: number; via?: Set<number> }
 export interface Point { x: number; y: number; z: number }
 
 export class Track {
@@ -82,7 +87,7 @@ export class Track {
         x[k] = p[j * 2] + (p[j * 2 + 2] - p[j * 2]) * t;
         z[k] = p[j * 2 + 1] + (p[j * 2 + 3] - p[j * 2 + 1]) * t;
       }
-      const edge = { id: i, a: e.a, b: e.b, level: e.l, main: e.k === 1, tram: !!(e.f & TRAM), street: !!(e.f & STREET), shinkansen: e.n.includes('新幹線'), name: e.n, x, y, z, s, length, stops: [], bays: [] };
+      const edge = { id: i, bridge: !!(e.f & (BRIDGE | IS_VIADUCT)), a: e.a, b: e.b, level: e.l, main: e.k === 1, tram: !!(e.f & TRAM), street: !!(e.f & STREET), shinkansen: e.n.includes('新幹線'), name: e.n, x, y, z, s, length, stops: [], bays: [] };
       this.edges.push(edge);
       (this.at[e.a] ??= []).push(i);
       (this.at[e.b] ??= []).push(i);
@@ -90,7 +95,9 @@ export class Track {
     this.ease();
     this.stations(net);
     this.turnIns();
+    this.stubs();
     this.platforms();
+    this.spread();
     this.heights(area, net, edits);
   }
 
@@ -247,7 +254,7 @@ export class Track {
     // platforms are level: the samples each side of a calling point share their height
     const platforms: number[][] = [];
     this.edges.forEach((e, i) => {
-      for (const q of e.bays) platforms.push(Array.from(id[i]).filter((_v, k) => Math.abs(e.s[k] - q.s) < (e.tram ? 15 : e.shinkansen ? 230 : 100)));
+      for (const q of e.bays) platforms.push(Array.from(id[i]).filter((_v, k) => Math.abs(e.s[k] - q.s) < (e.tram ? 15 : e.shinkansen ? 230 : MOUNTAIN.test(e.name) ? 40 : 100)));
     });
     const sample = (i: number, s: number) => id[i][Math.round((Math.max(0, Math.min(this.edges[i].length, s)) / this.edges[i].length) * (id[i].length - 1))];
 
@@ -256,7 +263,7 @@ export class Track {
     this.edges.forEach((e, i) => {
       if (flags(i) & TUNNEL) return;
       for (const q of e.stops) {
-        const p = this.point(e, q.s, { x: 0, y: 0, z: 0 }), here = { i, s: q.s, x: p.x, z: p.z }, key = `${q.name}|${e.name}|${e.level}`;
+        const p = this.point(e, q.s, { x: 0, y: 0, z: 0 }), here = { i, s: q.s, x: p.x, z: p.z }, key = `${q.name}|${MOUNTAIN.test(e.name) ? '' : e.name}|${e.level}`;
         const groups = halts.get(key) ?? halts.set(key, []).get(key)!;
         const group = groups.find((g) => g.some((o) => Math.hypot(o.x - here.x, o.z - here.z) < 40));
         if (group) group.push(here);
@@ -264,6 +271,19 @@ export class Track {
       }
     });
 
+    // On a mountain railway the tracks of a station meet half way instead, as one long platform does: they are at
+    // different heights on the slope, and raising the lower ones to the highest, pass after pass, lifts the whole
+    // station off the ground.
+    for (const [key, groups] of halts) {
+      if (key.split('|')[1]) continue;
+      for (const group of groups)
+        platforms.push(group.flatMap((q) => Array.from(id[q.i]).filter((_v, k) => Math.abs(this.edges[q.i].s[k] - q.s) < 40)));
+      halts.delete(key);
+    }
+
+    // How strongly each link holds its two ends together: by distance, or an equal step of height from sample to sample
+    // shows as a kink where the map has two points close together
+    const tie = len.map((d) => 5 / Math.max(0.5, d));
     let y = like.slice(), next = new Float32Array(count);
     const weight = new Float32Array(count);
     for (let pass = 0; pass < 3; pass++) {
@@ -274,8 +294,8 @@ export class Track {
         const settling = round >= rounds - 60;
         for (let v = 0; v < count; v++) (next[v] = settling ? y[v] : like[v] * pull[v]), (weight[v] = settling ? 1 : pull[v]);
         for (let k = 0; k < from.length; k++) {
-          next[from[k]] += y[to[k]], weight[from[k]]++;
-          next[to[k]] += y[from[k]], weight[to[k]]++;
+          next[from[k]] += y[to[k]] * tie[k], (weight[from[k]] += tie[k]);
+          next[to[k]] += y[from[k]] * tie[k], (weight[to[k]] += tie[k]);
         }
         for (let v = 0; v < count; v++) next[v] = clamp(v, next[v] / (weight[v] || 1));
         [y, next] = [next, y];
@@ -516,6 +536,35 @@ export class Track {
   }
 
   /**
+   * On a mountain railway the straight way may be a short dead end beside the running track, as at a terminus or a
+   * passing loop. Where it runs out without calling anywhere and another way does not, take the other.
+   */
+  private stubs() {
+    const REACH = 300;
+    const fate = (start: Spot) => {
+      const at = { ...start };
+      for (let gone = 0, hops = 0; gone < REACH && hops < 50; hops++) {
+        if (at.edge.stops.length) return 'calls';
+        gone += at.edge.length;
+        const next = this.choose(at);
+        if (!next) return 'ends';
+        Object.assign(at, next);
+      }
+      return 'goes on';
+    };
+    for (const edge of this.edges) {
+      if (!MOUNTAIN.test(edge.name)) continue;
+      for (const dir of [1, -1] as const) {
+        const here: Spot = { edge, s: dir === 1 ? edge.length : 0, dir }, key = `${edge.id}:${dir}`;
+        const all = this.branches(here);
+        if (all.length < 2 || this.loops.has(key) || fate(this.choose(here)!) !== 'ends') continue;
+        const other = all.find((c) => fate(c.spot) === 'calls') ?? all.find((c) => fate(c.spot) === 'goes on');
+        if (other) this.loops.set(key, other.spot);
+      }
+    }
+  }
+
+  /**
    * A platform runs on each side of a calling point, however the track there is cut into pieces (the map often cuts it
    * right at the station): follow the track both ways and give the pieces reached their share of it.
    */
@@ -529,6 +578,72 @@ export class Track {
             if (!spot.edge.bays.some((b) => b.name === q.name)) spot.edge.bays.push({ s: spot.s - spot.dir * gone, name: q.name });
           }
         }
+  }
+
+  /**
+   * The map may have the two tracks of a station closer than a train is wide, and trains standing side by side would
+   * run through each other: draw such a pair apart, easing back to where the map has them towards the switches.
+   */
+  private spread() {
+    const APART = 3.2, LEVEL = 20, FADE = 45; // metres: wanted between centres; held for this far from the mark, gone by this
+    type Dot = { x: number; z: number; r: number; key: string };
+    const at = (x: number, z: number) => `${x.toFixed(2)},${z.toFixed(2)}`;
+    // the track each side of a calling point: its line every two metres, each dot with the sample nearest it
+    const way = (edge: Edge, s: number) => {
+      const sides = ([1, -1] as const).map((dir) => {
+        const spot: Spot = { edge, s, dir }, dots: Dot[] = [];
+        for (let r = 0; r <= FADE; r += 2) {
+          const q = this.point(spot.edge, spot.s, { x: 0, y: 0, z: 0 }), e = spot.edge;
+          const k = Math.round((spot.s / e.length) * (e.x.length - 1));
+          dots.push({ x: q.x, z: q.z, r, key: at(e.x[k], e.z[k]) });
+          if (!this.advance(spot, 2)) break;
+        }
+        return dots;
+      });
+      return [...sides[1].reverse(), ...sides[0].slice(1)];
+    };
+    /** The nearest place on a line to a point. */
+    const nearest = (x: number, z: number, line: Dot[]) => {
+      let best = { x: 0, z: 0, d: Infinity };
+      for (let i = 0; i + 1 < line.length; i++) {
+        const a = line[i], b = line[i + 1], dx = b.x - a.x, dz = b.z - a.z;
+        const t = Math.max(0, Math.min(1, ((x - a.x) * dx + (z - a.z) * dz) / (dx * dx + dz * dz || 1)));
+        const px = a.x + dx * t, pz = a.z + dz * t, d = Math.hypot(x - px, z - pz);
+        if (d < best.d) best = { x: px, z: pz, d };
+      }
+      return best;
+    };
+    const stations = new Map<string, { edge: Edge; s: number; p: Point }[]>();
+    for (const edge of this.edges)
+      for (const q of edge.stops) {
+        const here = { edge, s: q.s, p: this.point(edge, q.s, { x: 0, y: 0, z: 0 }) };
+        (stations.get(q.name) ?? stations.set(q.name, []).get(q.name)!).push(here);
+      }
+    // how far each sample is to move; the most asked of it, where a station has several marks along its tracks
+    const moves = new Map<string, { x: number; z: number }>();
+    for (const marks of stations.values())
+      for (const a of marks)
+        for (const b of marks) {
+          if (a === b || Math.hypot(a.p.x - b.p.x, a.p.z - b.p.z) > 12) continue;
+          const mine = way(a.edge, a.s), other = way(b.edge, b.s);
+          const gaps = mine.filter((o) => o.r <= 16).map((o) => nearest(o.x, o.z, other).d);
+          const gap = Math.min(...gaps);
+          // one track, or far enough apart already
+          if (!(gap > 1.2 && gap < 3.1)) continue;
+          for (const o of mine) {
+            const q = nearest(o.x, o.z, other);
+            if (q.d < 0.05 || q.d > APART + 2) continue;
+            const fade = Math.max(0, Math.min(1, (FADE - o.r) / (FADE - LEVEL))), join = Math.min(1, q.d / gap);
+            const by = ((APART - gap) / 2) * fade * (join * join * (3 - 2 * join));
+            const move = { x: ((o.x - q.x) / q.d) * by, z: ((o.z - q.z) / q.d) * by }, had = moves.get(o.key);
+            if (!had || Math.hypot(move.x, move.z) > Math.hypot(had.x, had.z)) moves.set(o.key, move);
+          }
+        }
+    for (const e of this.edges)
+      for (let k = 0; k < e.x.length; k++) {
+        const move = moves.get(at(e.x[k], e.z[k]));
+        if (move) (e.x[k] += move.x), (e.z[k] += move.z);
+      }
   }
 
   /** Position at `s` metres along an edge. */
@@ -566,12 +681,28 @@ export class Track {
 
   /** The way a train takes: straight on, running lines before sidings, or the side asked for. */
   choose(spot: Spot, steer = 0): Spot | null {
+    const given = !steer && spot.via && this.branches(spot).find((c) => spot.via!.has(c.spot.edge.id));
+    if (given) return { ...given.spot };
     const turnIn = !steer && this.loops.get(`${spot.edge.id}:${spot.dir}`);
     if (turnIn) return { ...turnIn };
-    const all = this.branches(spot);
+    let all = this.branches(spot);
     if (!all.length) return null;
+    if (all.length > 1) all = all.filter((c) => c.spot.edge.id !== spot.back);
     if (steer) return [...all].sort((a, b) => (b.turn - a.turn) * steer)[0].spot;
     return (all.find((c) => c.spot.edge.main && c.bend < 0.3) ?? all[0]).spot;
+  }
+
+  /** Metres from a spot to where its track runs out, or null if that is farther than `reach`. */
+  deadEnd(spot: Spot, reach: number): number | null {
+    const at = { ...spot };
+    for (let gone = 0, hops = 0; hops < 100; hops++) {
+      gone += at.dir === 1 ? at.edge.length - at.s : at.s;
+      if (gone > reach) break;
+      const next = this.choose(at);
+      if (!next) return gone;
+      Object.assign(at, next);
+    }
+    return null;
   }
 
   /** Move a spot forward; returns false at the end of the track. */

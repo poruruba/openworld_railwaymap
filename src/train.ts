@@ -10,10 +10,11 @@ const CAR = 19.6, GAP = 0.4;
 export const POWER = 5, BRAKE = 8; // notches
 /** How the automatic driver comes into a station: slowing at this rate, from this far out held to it, never under a creep. */
 const SLOWING = 0.6, APPROACH = 40, CREEP = 0.14;
+const SWITCHBACK = 60; // metres: a track ending this near ahead of a mountain train is where it turns back
 const LIMIT = 200 / 3.6;
 const TRAM_CAR = 13, TRAM_LIMIT = 50 / 3.6;
 // a mountain train is always the same: short cars, few of them, and slow
-export const MOUNTAIN_CARS = 3, MOUNTAIN_CAR = 15, MOUNTAIN_SPEED = 45; // metres, km/h
+export const MOUNTAIN_CARS = 2, MOUNTAIN_CAR = 15, MOUNTAIN_SPEED = 45; // metres, km/h
 const LONG_CAR = 24.6, LONG_LIMIT = 285 / 3.6, LONG_SLOWING = 0.7, NOSE = 10; // the Shinkansen
 
 /** The colour of a line, going by its name. */
@@ -110,6 +111,8 @@ export class Train {
   private approach: number | null = null;
   private served = '';
   private turned = false;
+  private before = ''; // the station called at before the one served
+  private run: number[] = []; // the edges the front has lately come along
   readonly length: number;
   name: string;
   private car: number; // the length of one
@@ -216,6 +219,31 @@ export class Train {
     this.turned = true;
   }
 
+  /** Metres run so far. */
+  get covered() {
+    return this.travelled;
+  }
+
+  /** Whether the way on from here is back again, at the end of the track. */
+  get atSwitchback() {
+    return this.mountain && this.track.deadEnd(this.head, SWITCHBACK) !== null;
+  }
+
+  /** The station last called at by the automatic driver. */
+  get calledAt() {
+    return this.served;
+  }
+
+  /** Start after this long. */
+  depart(seconds: number) {
+    this.wait = seconds;
+  }
+
+  /** Stand at least this much longer. */
+  linger(seconds: number) {
+    this.wait = Math.max(this.wait, seconds);
+  }
+
   /** The station a train that has turned round is standing at or has just left, so that it is not shown as the next. */
   get leftBehind() {
     return this.turned ? this.served : '';
@@ -224,6 +252,8 @@ export class Train {
   /** Drive from the other end. Only while standing. */
   reverse() {
     if (this.speed > 0.1) return false;
+    // a mountain railway climbs by switchbacks: from the end of the track it goes on by the other way, not back
+    const switchback = this.mountain && this.track.deadEnd(this.head, SWITCHBACK) !== null;
     const tail = this.trail.find((c) => c.d >= this.travelled - this.length) ?? this.trail[0];
     // the same crumbs read the other way: the old tail is the new front
     this.trail = this.trail.filter((c) => c.d >= tail.d).reverse()
@@ -231,8 +261,38 @@ export class Train {
     this.head = { ...this.trail[this.trail.length - 1].spot };
     this.travelled = -tail.d;
     this.served = '';
+    if (switchback) {
+      const back = this.cameBy(this.head);
+      if (back !== undefined) for (const s of [this.head, ...this.trail.map((c) => c.spot)]) s.back = back;
+    }
     this.place();
     return true;
+  }
+
+  /** The edge the train came in by, at the first fork ahead of a spot that has it among its ways. */
+  private cameBy(from: Spot) {
+    let at = { ...from };
+    for (let hops = 0; hops < 40; hops++) {
+      const all = this.track.branches(at);
+      if (!all.length) break;
+      const came = all.find((c) => this.run.includes(c.spot.edge.id));
+      if (came && all.length > 1) return came.spot.edge.id;
+      at = (came ?? all[0]).spot;
+    }
+    return undefined;
+  }
+
+  /**
+   * Whether going back from where the train stands leads on: its tail has to be clear of the switch, or it would only
+   * run back down the way it came.
+   */
+  private turnsHere() {
+    if (this.track.deadEnd(this.head, SWITCHBACK) === null) return false;
+    const tail = this.trail.find((c) => c.d >= this.travelled - this.length) ?? this.trail[0];
+    const at: Spot = { ...tail.spot, dir: tail.spot.dir === 1 ? -1 : 1 }, back = this.cameBy(at);
+    if (back === undefined) return false;
+    const next = this.track.nextStop({ ...at, back }, 5000, this.served);
+    return !!next && next.name !== this.before;
   }
 
   /** The automatic driver: keep to a sensible speed and stop with the front at each station's mark. */
@@ -241,6 +301,11 @@ export class Train {
     if (this.wait > 0) {
       this.wait -= dt;
       this.notch = -4;
+      // at a switchback the track stops just past the platform: go back from where the train stands, not further in
+      if (this.wait <= 0 && this.mountain && this.speed === 0 && this.turnsHere()) {
+        const from = this.served;
+        if (this.reverse()) (this.served = from), (this.turned = true);
+      }
       return;
     }
     // far enough to begin slowing from the fastest it runs
@@ -259,9 +324,17 @@ export class Train {
     if (next && ahead < 0.02 && this.speed <= CREEP * 2) {
       this.approach = null;
       this.speed = 0;
+      this.before = this.served;
       this.served = next.name;
       this.turned = false;
       this.wait = 8;
+    }
+    // ease up to the end of the track, where a switchback turns the train round
+    const end = this.mountain ? this.track.deadEnd(this.head, APPROACH) : null;
+    if (end !== null && (!next || ahead > end)) {
+      const held = Math.max(CREEP, Math.sqrt(2 * this.slowing * end));
+      this.approach = this.speed > held ? Math.max(held, this.speed - 1.5 * dt) : Math.min(held, this.speed + 0.5 * dt);
+      this.notch = -2;
     }
   }
 
@@ -276,11 +349,18 @@ export class Train {
       const d = Math.min(step, 3);
       step -= d;
       const open = this.track.advance(this.head, d, this.steer);
+      if (this.run[this.run.length - 1] !== this.head.edge.id && this.run.push(this.head.edge.id) > 40) this.run.shift();
       this.travelled += d;
       this.trail.push({ p: this.track.point(this.head.edge, this.head.s, { x: 0, y: 0, z: 0 }), spot: { ...this.head }, d: this.travelled });
       if (!open) {
         this.speed = 0;
-        if (this.auto) this.reverse();
+        if (this.auto) {
+          // a terminus can leave no room to come right up to the mark: where the track ends by it, that is the arrival
+          const here = this.mountain ? this.track.nextStop(this.middle, 8, this.served) : null;
+          const from = this.served;
+          if (here && here.distance < 8) (this.served = here.name), (this.wait = 8), (this.turned = false);
+          else if (this.reverse() && this.mountain) (this.wait = 5), (this.served = from);
+        }
         break;
       }
     }

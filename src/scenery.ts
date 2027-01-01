@@ -6,7 +6,7 @@ import * as THREE from './engine';
 import { mergeGeometries } from './engine';
 import type { Area } from './area';
 import { localRoad, noEdits, roadRaise, toLocal, type Edits } from './edits';
-import { platformHalf, type Edge, type Track } from './track';
+import { MOUNTAIN, platformHalf, type Edge, type Track } from './track';
 import { canvasTexture, type Materials } from './textures';
 import { lineColor } from './train';
 
@@ -130,7 +130,21 @@ export class Scenery {
       const width = e.tram ? (room >= 4.3 ? 1.6 : 0) : Math.min(2.8, room - 1.6 - PLATFORM_EDGE);
       if (width >= (e.tram ? 1.6 : 0.8) && (!best || width > best.width)) best = { side, width };
     }
-    return best;
+    // the end of a dead-end track runs alongside nothing, so the room does not tell of it: none on top of one
+    return best && MOUNTAIN.test(e.name) && this.covers(e, k, best) ? null : best;
+  }
+
+  /** Whether a platform on this piece would lie over another track. */
+  private covers(e: Edge, k: number, { side, width }: { side: number; width: number }) {
+    const dx = e.x[k + 1] - e.x[k], dz = e.z[k + 1] - e.z[k], d = Math.hypot(dx, dz) || 1, off = PLATFORM_EDGE + width / 2;
+    let hit = false;
+    // beside a running track its neighbour is 3 m off or more; where a track just stops, its buffers need room too
+    this.around(e.x[k] + dx / 2 + (dz / d) * side * off, e.z[k] + dz / 2 - (dx / d) * side * off, width / 2 + 3.5, (o, far) => {
+      if (o.e === e || Math.abs(o.e.y[o.k] - e.y[k]) >= 3) return;
+      const end = o.k === 0 || o.k === o.e.x.length - 1;
+      if (far < width / 2 + 1.2 || (end && !this.track.branches({ edge: o.e, s: o.k === 0 ? 0 : o.e.length, dir: o.k === 0 ? -1 : 1 }).length)) hit = true;
+    });
+    return hit;
   }
 
   /** How far to one side of a piece of track the nearest other track at about its height comes (up to 8 m). */
@@ -394,7 +408,7 @@ export class Scenery {
     const bed: THREE.BufferGeometry[] = [], steel: THREE.BufferGeometry[] = [], deck: THREE.BufferGeometry[] = [];
     const tunnelWall: THREE.BufferGeometry[] = [], tunnelRoof: THREE.BufferGeometry[] = [], tunnelFloor: THREE.BufferGeometry[] = [];
     const darkWall: THREE.BufferGeometry[] = [], darkRoof: THREE.BufferGeometry[] = [], darkFloor: THREE.BufferGeometry[] = [], darkBed: THREE.BufferGeometry[] = [];
-    const longBed: THREE.BufferGeometry[] = [], darkLongBed: THREE.BufferGeometry[] = [];
+    const longBed: THREE.BufferGeometry[] = [], darkLongBed: THREE.BufferGeometry[] = [], gravel: THREE.BufferGeometry[] = [];
     for (const [e, ks] of runs) {
       for (let from = 0; from < ks.length; ) {
         let to = from;
@@ -414,6 +428,10 @@ export class Scenery {
         // in a tunnel and away from any station: the light is low there
         const far = ids.map((k) => this.halts.every((h) => Math.hypot(h.x - e.x[k], h.z - e.z[k]) > 160));
         const lit = (i: number) => under(i) && !far[i], dark = (i: number) => under(i) && far[i];
+        // a mountain line's sides are its ballast, no wider than its bed
+        const mountain = MOUNTAIN.test(e.name), ballasted = mountain && !e.bridge, verge = mountain ? 1.75 : 2.3;
+        // what is concrete elsewhere is the colour of ballast on a mountain line, away from its bridges
+        const skin = mountain && !e.bridge ? gravel : deck;
         if (!e.street) {
           (e.shinkansen ? longBed : bed).push(ribbon(side(1.7, -0.3), side(-1.7, -0.3), v, (i) => !dark(i)));
           (e.shinkansen ? darkLongBed : darkBed).push(ribbon(side(1.7, -0.3), side(-1.7, -0.3), v, dark));
@@ -424,40 +442,42 @@ export class Scenery {
         }
         const raised = (i: number) => clear[i] > 1.6 || clear[i + 1] > 1.6;
         // track a little off the ground, too low for piers: walls close what would be seen under it
-        const low = (i: number) => (clear[i] > 0.8 || clear[i + 1] > 0.8) && clear[i] <= 2.4 && clear[i + 1] <= 2.4;
+        // A mountain line is cut into its slope and stands out from it by turns: it has the shoulder all the way
+        const above = mountain ? -6 : 0.8;
+        const low = (i: number) => (clear[i] > above || clear[i + 1] > above) && clear[i] <= 2.4 && clear[i + 1] <= 2.4;
         if (!e.street && ids.some((_k, i) => i + 1 < ids.length && low(i))) {
           for (const s of [1, -1]) {
             const next = ids.map((k, i) => this.beside(e, k, normal[i], s));
             // out to the edge, or half way to a track alongside
-            const off = ids.map((_k, i) => s * (next[i] ? next[i] / 2 + 0.05 : 2.3));
+            const off = ids.map((_k, i) => s * (next[i] ? next[i] / 2 + 0.05 : verge));
             const line = (y: (k: number, x: number, z: number) => number) => ids.flatMap((k, i) => {
               const x = e.x[k] + normal[i][0] * off[i], z = e.z[k] + normal[i][1] * off[i];
               return [x, y(k, x, z), z];
             });
             // the shoulder, level with the underside of the ballast
-            deck.push(ribbon(side(0, -0.34), line((k) => e.y[k] - 0.34), v, (i) => low(i) && !raised(i)));
+            (mountain ? gravel : deck).push(ribbon(side(0, -0.34), line((k) => e.y[k] - 0.34), v, (i) => low(i) && !raised(i)));
             // and the wall, from the shoulder, or from under the deck where there is one
             const from = line((k) => e.y[k] - (e.y[k] - this.area.height(e.x[k], e.z[k]) > 1.6 ? 1.6 : 0.34));
             const to = line((k, x, z) => Math.min(e.y[k] - 1.6, this.footing(x, z)));
-            deck.push(ribbon(from, to, v, (i) => low(i) && !(next[i] && next[i + 1]) && !this.inTheWay(e, ids[i], normal[i], s) && !this.inTheWay(e, ids[i + 1], normal[i + 1], s)));
+            (mountain ? gravel : deck).push(ribbon(from, to, v, (i) => low(i) && !(next[i] && next[i + 1]) && !this.inTheWay(e, ids[i], normal[i], s) && !this.inTheWay(e, ids[i + 1], normal[i + 1], s)));
           }
         }
         if (ids.some((_k, i) => clear[i] > 1.6)) {
           // tracks side by side share one deck: it is widened to meet the neighbour's, and walled only on the outside
           const next = [1, -1].map((s) => ids.map((k, i) => this.beside(e, k, normal[i], s)));
           const edgeOf = (j: number, s: number, dy: number) => ids.flatMap((k, i) => {
-            const off = s * Math.max(2.3, next[j][i] / 2 + 0.05);
+            const off = s * Math.max(verge, next[j][i] / 2 + 0.05);
             return [e.x[k] + normal[i][0] * off, e.y[k] + dy, e.z[k] + normal[i][1] * off];
           });
-          for (const dy of [-0.4, -1.6]) deck.push(ribbon(edgeOf(0, 1, dy), edgeOf(1, -1, dy), v, raised));
-          [1, -1].forEach((s, j) => deck.push(ribbon(side(s * 2.3, e.shinkansen ? 0.6 : 0.3), side(s * 2.3, -1.6), v, (i) => raised(i) && !(next[j][i] && next[j][i + 1]) && !this.inTheWay(e, ids[i], normal[i], s) && !this.inTheWay(e, ids[i + 1], normal[i + 1], s))));
+          for (const dy of [-0.4, -1.6]) skin.push(ribbon(edgeOf(0, 1, dy), edgeOf(1, -1, dy), v, raised));
+          [1, -1].forEach((s, j) => skin.push(ribbon(side(s * verge, e.shinkansen ? 0.6 : mountain ? -0.3 : 0.3), side(s * verge, -1.6), v, (i) => raised(i) && !(next[j][i] && next[j][i + 1]) && !this.inTheWay(e, ids[i], normal[i], s) && !this.inTheWay(e, ids[i + 1], normal[i + 1], s))));
           ids.forEach((k, i) => {
             if (k % 5 !== 0 || clear[i] <= 2.4 || this.overTrack(e, k)) return;
             // from under the deck down into the ground as it is drawn, which by a river or a cutting is below the land's own height
             const h = e.y[k] - 1.4 - this.footing(e.x[k], e.z[k]), pier = new THREE.BoxGeometry(1.4, h, 3).toNonIndexed();
             pier.rotateY(Math.atan2(normal[i][0], normal[i][1]) + Math.PI / 2);
             pier.translate(e.x[k], e.y[k] - 1.6 - h / 2 + 0.2, e.z[k]);
-            deck.push(pier);
+            skin.push(pier);
           });
         }
         if (ids.some((_k, i) => clear[i] < -6)) {
@@ -490,7 +510,7 @@ export class Scenery {
         });
       }
     }
-    for (const [parts, m, shadow] of [[bed, this.mat.bed, false], [steel, this.mat.steel, false], [deck, this.mat.deck, true], [tunnelWall, this.mat.tunnelWall, false], [tunnelRoof, this.mat.tunnelRoof, false], [tunnelFloor, this.mat.tunnelFloor, false], [darkWall, this.mat.darkWall, false], [darkRoof, this.mat.darkRoof, false], [darkFloor, this.mat.darkFloor, false], [darkBed, this.mat.darkBed, false], [longBed, this.mat.longBed, false], [darkLongBed, this.mat.darkLongBed, false]] as const) {
+    for (const [parts, m, shadow] of [[bed, this.mat.bed, false], [steel, this.mat.steel, false], [deck, this.mat.deck, true], [tunnelWall, this.mat.tunnelWall, false], [tunnelRoof, this.mat.tunnelRoof, false], [tunnelFloor, this.mat.tunnelFloor, false], [darkWall, this.mat.darkWall, false], [darkRoof, this.mat.darkRoof, false], [darkFloor, this.mat.darkFloor, false], [darkBed, this.mat.darkBed, false], [longBed, this.mat.longBed, false], [darkLongBed, this.mat.darkLongBed, false], [gravel, this.mat.gravel, false]] as const) {
       const drawn = parts.filter((g) => g.getAttribute('position')!.count);
       if (!drawn.length) continue;
       this.mesh(t, mergeGeometries(drawn), m, t.group, shadow);

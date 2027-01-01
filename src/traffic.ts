@@ -1,10 +1,12 @@
 /**
  * The other trains: a handful run by the automatic driver on the lines round the player, put on the track out of
  * the way and taken off again once far behind. None runs on the player's own track. No signals or timetable: each
- * only stops for what is in front.
+ * only stops for what is in front. While the player is on single track none of these are put on single track:
+ * instead one waits at the next station or signal box, on the other track, and sets off when the player has stopped
+ * beside it.
  */
 import * as THREE from './engine';
-import type { Edge, Point, Spot, Track } from './track';
+import { type Edge, type Point, type Spot, type Track } from './track';
 import { Train } from './train';
 
 const COUNT = 4;
@@ -15,10 +17,17 @@ const ONCOMING = 1; // trains kept coming the other way, on the track back, with
 const MET = 1500;
 const LONG_EVERY = 150; // seconds at least between one Shinkansen put on the track and the next
 const WHOLE = 150000; // metres: the longest run, all of which has to be kept clear
+const AWAIT = 800; // metres short of a station at which the train to be met there is put on
+const BESIDE = 12; // metres: track this near alongside makes a line more than single
 
 export class Traffic {
   readonly group = new THREE.Group();
   readonly trains: { train: Train; stood: number }[] = [];
+  /** The train waiting to be met on a mountain railway: it is one of `trains`, outside their rules. */
+  private meet: { train: Train; station: string; at: Point; gone: number | null; clear: number; shared: boolean } | null = null;
+  private met = ''; // the station of the last meeting
+  private alone = false; // the player is on single track
+  private single = new Map<Edge, boolean>();
   private starts: { edge: Edge; s: number; p: Point }[] = [];
   private since = 0;
   private first = true;
@@ -37,6 +46,7 @@ export class Traffic {
     while (this.trains.length) this.remove(0);
     this.first = true;
     this.nextLong = 0;
+    this.met = '';
   }
 
   /**
@@ -46,9 +56,12 @@ export class Traffic {
   keepOff(place: Spot, home: Spot | null) {
     this.own.clear();
     for (const dir of [1, -1] as const) for (const [edge] of this.way({ ...place, dir }, WHOLE)) this.own.add(edge);
+    // most of the way about the place tells whether the line is single
+    const about = [1, -1].flatMap((dir) => [...this.way({ ...place, dir: dir as 1 | -1 }, 1500).keys()]);
+    this.alone = about.filter((e) => this.isSingle(e)).length * 2 > about.length;
     this.back = home ? this.way(home, WHOLE) : new Map();
     for (const edge of this.own) this.back.delete(edge);
-    for (let i = this.trains.length - 1; i >= 0; i--) if (this.meets(this.trains[i].train.spot)) this.remove(i);
+    for (let i = this.trains.length - 1; i >= 0; i--) if (this.trains[i].train !== this.meet?.train && this.meets(this.trains[i].train.spot)) this.remove(i);
   }
 
   /** The track run over going the straight way from a place. */
@@ -74,6 +87,7 @@ export class Traffic {
     const here = at(player);
     for (let i = this.trains.length - 1; i >= 0; i--) {
       const t = this.trains[i], p = at(t.train), far = Math.hypot(p.x - here.x, p.z - here.z);
+      if (t.train === this.meet?.train) continue;
       t.stood = t.train.speed < 0.1 ? t.stood + past : 0;
       // long standing means two trains waiting for each other: clear one away where it will not be missed much
       if (far > GONE || (t.stood > 40 && far > 300)) this.remove(i);
@@ -84,7 +98,8 @@ export class Traffic {
       for (let d = 0; d <= train.length; d += 5) points.push(train.along(d, { x: 0, y: 0, z: 0 }));
       return { train, points };
     });
-    for (const { train } of this.trains) train.room = this.room(train, body);
+    for (const { train } of this.trains) train.room = train === this.meet?.train ? Infinity : this.room(train, body);
+    this.meeting(past, player);
     for (let tries = 0; this.trains.length < COUNT && tries < (this.first ? 600 : 20); tries++) this.add(body);
     // and some coming the other way, out in front of the player
     const coming = () => this.trains.filter((t) => this.back.has(t.train.spot.edge) && Math.hypot(at(t.train).x - here.x, at(t.train).z - here.z) < MET).length;
@@ -96,8 +111,154 @@ export class Traffic {
 
   private remove(i: number) {
     const [{ train }] = this.trains.splice(i, 1);
+    if (train === this.meet?.train) this.meet = null;
     this.group.remove(train.group);
     train.dispose();
+  }
+
+  /** Put a train on to be met, send it off when the player has come to stand beside it, and take it away later. */
+  private meeting(past: number, player: Train) {
+    const here = player.along(player.length / 2, { x: 0, y: 0, z: 0 });
+    const m = this.meet;
+    if (m) {
+      const far = Math.hypot(m.at.x - here.x, m.at.z - here.z);
+      if (m.gone === null) {
+        if (player.speed < 0.1 && far < 30) {
+          m.gone = 0;
+          m.train.depart(2);
+          // turning back here, the player leaves over the switches the other is leaving by
+          m.shared = player.atSwitchback;
+        } else if (far > 1500) this.take(m.train);
+      } else {
+        m.gone += past;
+        // so it waits until the other's tail is clear of them, and goes a few seconds after
+        if (m.shared && player.auto && player.speed === 0 && far < 30 && m.train.covered < m.clear) player.linger(3);
+        const p = m.train.along(0, { x: 0, y: 0, z: 0 }), apart = Math.hypot(p.x - here.x, p.z - here.z);
+        if (apart > 500 || (m.gone > 20 && apart > 150)) this.take(m.train);
+      }
+      return;
+    }
+    if (player.shinkansen || player.spot.edge.tram) return;
+    const next = this.track.nextStop(player.middle, AWAIT, player.calledAt);
+    // not where it would appear before the player's eyes
+    if (next && next.distance > 120 && next.name !== this.met) this.await(player, next.name, next.distance);
+  }
+
+  private take(train: Train) {
+    this.remove(this.trains.findIndex((t) => t.train === train));
+  }
+
+  /** A train on the other track of the station ahead, facing the way the player is coming from. */
+  private await(player: Train, name: string, distance: number) {
+    // the player's way there, and the track it will stand on
+    const half = player.length / 2;
+    const spot = { ...player.spot }, passed: { edge: Edge; p: Point; gone: number }[] = [];
+    let stop: { edge: Edge; s: number } | null = null, reached = 0;
+    for (; reached < distance + 60 && !stop; reached += 5) {
+      const q = spot.edge.stops.find((o) => o.name === name);
+      if (q) stop = { edge: spot.edge, s: q.s };
+      else {
+        passed.push({ edge: spot.edge, p: this.track.point(spot.edge, spot.s, { x: 0, y: 0, z: 0 }), gone: reached });
+        if (!this.track.advance(spot, 5)) break;
+      }
+    }
+    if (!stop) return;
+    const at = this.track.point(stop.edge, stop.s, { x: 0, y: 0, z: 0 });
+    // where the player's train will be standing, and the line it comes by, clear of the station's switches
+    const berth = [...passed.filter((o) => reached - o.gone <= half + 2).map((o) => o.p), ...this.along({ ...stop, dir: spot.dir }, half + 2)];
+    const line = new Set(passed.filter((o) => reached - o.gone > 60).map((o) => o.edge));
+    // only single track has its trains wait for each other
+    const before = [...line];
+    if (before.filter((e) => this.isSingle(e)).length * 2 <= before.length) return;
+    for (const edge of this.track.edges)
+      for (const q of edge.stops) {
+        if (q.name !== name || edge === stop.edge || line.has(edge)) continue;
+        const p = this.track.point(edge, q.s, { x: 0, y: 0, z: 0 }), side = Math.hypot(p.x - at.x, p.z - at.z);
+        if (side < 2 || side > 15 || Math.abs(p.y - at.y) > 3) continue;
+        for (const dir of [1, -1] as const)
+          for (const via of this.routes({ edge, s: q.s, dir }, line)) {
+            const front: Spot = { edge, s: q.s, dir, via };
+            this.track.advance(front, half); // its middle at the mark
+            // it must get away without running into the player's train, as it could at a terminus
+            if (this.along(front, 150).some((a) => berth.some((b) => Math.abs(a.y - b.y) < 3 && Math.hypot(a.x - b.x, a.z - b.z) < 2))) continue;
+            const train = new Train(this.track, front, player.cars.length);
+            train.auto = true;
+            train.hold(name, Infinity);
+            this.trains.push({ train, stood: 0 });
+            this.group.add(train.group);
+            this.meet = { train, station: name, at: p, gone: null, clear: this.lastSwitch(front, 150) + train.length, shared: false };
+            this.meet.clear += train.covered;
+            this.met = name;
+            return;
+          }
+      }
+  }
+
+  /** Metres from a spot to the last switch on the way on, looking no further than `reach`. */
+  private lastSwitch(from: Spot, reach: number) {
+    const spot = { ...from };
+    let last = 0;
+    for (let d = 1; d <= reach; d++) {
+      const { edge, dir } = spot;
+      if (!this.track.advance(spot, 1)) break;
+      // one that divides the way here, or one where another way joins it
+      if (spot.edge !== edge && (this.track.branches({ edge, s: 0, dir }).length > 1 ||
+        this.track.branches({ edge: spot.edge, s: 0, dir: spot.dir === 1 ? -1 : 1 }).length > 1)) last = d;
+    }
+    return last;
+  }
+
+  /** Whether no other track runs alongside a piece of track, at its middle. */
+  private isSingle(edge: Edge) {
+    let known = this.single.get(edge);
+    if (known !== undefined) return known;
+    const s = edge.length / 2, p = this.track.point(edge, s, { x: 0, y: 0, z: 0 });
+    const q = this.track.point(edge, Math.min(edge.length, s + 5), { x: 0, y: 0, z: 0 });
+    const dx = q.x - p.x, dz = q.z - p.z, d = Math.hypot(dx, dz) || 1;
+    known = !this.track.edges.some((o) => o !== edge && o.x.some((x, k) => {
+      const ox = x - p.x, oz = o.z[k] - p.z, along = (ox * dx + oz * dz) / d, across = Math.abs((oz * dx - ox * dz) / d);
+      return Math.abs(along) < 4 && across > 2 && across < BESIDE && Math.abs(o.y[k] - p.y) < 2;
+    }));
+    this.single.set(edge, known);
+    return known;
+  }
+
+  /** The ways from a spot on to the line, through whatever switches lie between: the edges of each. */
+  private routes(from: Spot, line: Set<Edge>) {
+    const found: Set<number>[] = [], ids = [...line].map((e) => e.id);
+    const walk = (at: Spot, path: number[], gone: number) => {
+      if (line.has(at.edge)) return void found.push(new Set([...path, ...ids]));
+      if (gone > 400 || path.length > 40 || found.length > 7) return;
+      for (const c of this.track.branches(at)) if (!path.includes(c.spot.edge.id)) walk(c.spot, [...path, c.spot.edge.id], gone + c.spot.edge.length);
+    };
+    walk(from, [], 0);
+    return found;
+  }
+
+  /** Points every two metres along the way on from a spot. */
+  private along(from: Spot, metres: number) {
+    const spot = { ...from }, points: Point[] = [];
+    for (let d = 0; d <= metres; d += 2) {
+      points.push(this.track.point(spot.edge, spot.s, { x: 0, y: 0, z: 0 }));
+      if (!this.track.advance(spot, 2)) break;
+    }
+    return points;
+  }
+
+  /** Whether the way on from a spot comes to the player's approach, and the branch to stay off to get there. */
+  private leadsTo(from: Spot, approach: Set<Edge>): { back?: number } | null {
+    const at = { ...from };
+    let back: number | undefined;
+    for (let gone = 0, hops = 0; gone < 600 && hops < 100; hops++) {
+      if (approach.has(at.edge)) return { back };
+      const all = this.track.branches(at);
+      if (!all.length) break;
+      const theirs = all.find((c) => approach.has(c.spot.edge));
+      if (theirs && all.length > 1) back ??= all.find((c) => c !== theirs)!.spot.edge.id;
+      gone += at.edge.length;
+      Object.assign(at, theirs?.spot ?? this.track.choose(at));
+    }
+    return null;
   }
 
   /**
@@ -150,7 +311,7 @@ export class Traffic {
     if (d > FAR || d < (this.first ? 40 : NEAR)) return;
     if (body.some((b) => b.points.some((q) => Math.hypot(q.x - start.p.x, q.z - start.p.z) < (b === body[0] || !this.first ? APART : 150)))) return;
     const spot: Spot = { edge: start.edge, s: start.s, dir: this.back.get(start.edge) ?? this.keepLeft(start.edge, start.s) };
-    if (this.meets(spot)) return;
+    if (this.meets(spot) || (this.alone && this.isSingle(start.edge))) return;
     // they close so fast that they are met far too often unless held back: one at a time, and not soon after the last
     if (start.edge.shinkansen && (this.clock < this.nextLong || this.trains.some((t) => t.train.shinkansen))) return;
     // there must be track for the whole train behind its front
