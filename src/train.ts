@@ -13,7 +13,7 @@ const SLOWING = 0.6, APPROACH = 40, CREEP = 0.14;
 const LIMIT = 200 / 3.6;
 const TRAM_CAR = 13, TRAM_LIMIT = 50 / 3.6;
 // a mountain train is always the same: short cars, few of them, and slow
-export const MOUNTAIN_CARS = 3, MOUNTAIN_CAR = 15, MOUNTAIN_SPEED = 40; // metres, km/h
+export const MOUNTAIN_CARS = 3, MOUNTAIN_CAR = 15, MOUNTAIN_SPEED = 45; // metres, km/h
 const LONG_CAR = 24.6, LONG_LIMIT = 285 / 3.6, LONG_SLOWING = 0.7, NOSE = 10; // the Shinkansen
 
 /** The colour of a line, going by its name. */
