@@ -22,6 +22,8 @@ export interface Start {
   stops?: string[];
   /** the cells along the chosen way: loaded however far from the start they are */
   way?: string[];
+  /** what was driven from here: noted by the game once it has put the train on the track */
+  kind?: '新幹線' | '電車' | '路面電車';
 }
 
 const FIRST_START: Start = { name: '新橋', lat: 35.6664, lon: 139.7584, toward: '東京', stops: ['新橋', '有楽町', '東京'] };
@@ -52,7 +54,9 @@ export function chosenStart(): Start | null {
 /** The chosen start, or Shimbashi: where the map page and the editor look when nothing has been chosen. */
 export const currentStart = (): Start => chosenStart() ?? FIRST_START;
 
+export const keepStart = (start: Start) => localStorage.setItem(KEY, JSON.stringify(start));
+
 export function runFrom(start: Start) {
-  localStorage.setItem(KEY, JSON.stringify(start));
+  keepStart(start);
   location.href = 'play.html';
 }

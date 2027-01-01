@@ -152,7 +152,8 @@ async function main() {
     $('get').hidden = !need || need > MAX_CELLS;
     $<HTMLButtonElement>('get').disabled = busy;
     $('run').hidden = !ready() || (full && (!route || need > 0));
-    $('clear').hidden = !chosen.length;
+    // also there beside the button to resume, to put that aside and choose afresh
+    $('clear').hidden = !chosen.length && $('resume').hidden;
     $('busy').hidden = !busy;
   };
 
@@ -379,11 +380,14 @@ async function main() {
   // the last run again, if there was one and its map is still here
   const last = chosenStart();
   if (last && have.has(cellKey(last.lat, last.lon))) {
-    $('resume').textContent = `再開（${last.name}${last.toward ? ` → ${last.toward}` : ''}）`;
+    // what was driven; for a run not yet noted, as far as the line of the chosen route tells
+    const kind = last.kind ?? (last.line ? (last.line.includes('新幹線') ? '新幹線' : '電車') : '');
+    $('resume').textContent = `再開（${kind ? `${kind}: ` : ''}${last.name}${last.toward ? ` → ${last.toward}` : ''}）`;
     $('resume').hidden = false;
     $('resume').onclick = () => (location.href = 'play.html');
   }
   $('clear').onclick = () => {
+    $('resume').hidden = true; // what was run is still kept: it is offered again when the page is opened again
     chosen = [];
     plan();
     panel();

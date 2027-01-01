@@ -1,6 +1,6 @@
 import * as THREE from './engine';
 import { createRenderer } from './engine';
-import { chosenStart, currentStart } from './cells';
+import { chosenStart, currentStart, keepStart } from './cells';
 import { Sound } from './sound';
 import { Announce } from './announce';
 import { longCars, longSpeed, trainCars, trainColor, trainSpeed } from './color';
@@ -190,6 +190,8 @@ async function main() {
     scene.add(train.group);
   };
   startAt(list.value);
+  // for the map page to say what would be resumed
+  if (list.value === area.start) keepStart({ ...chosenStart()!, kind: train.shinkansen ? '新幹線' : train.spot.edge.tram ? '路面電車' : '電車' });
 
   // ---------------- sound
   for (const kind of ['keydown', 'pointerdown']) window.addEventListener(kind, () => sound.wake());

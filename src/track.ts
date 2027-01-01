@@ -438,6 +438,28 @@ export class Track {
             }
         for (const [e, [, s]] of best.size || !exact ? best : side) if (!e.stops.some((q) => q.name === st.n)) e.stops.push({ s, name: st.n });
       }
+      if (exact) this.longPlatforms(st);
+    }
+  }
+
+  /**
+   * Some Shinkansen stations have no stop position mapped, only their own point (the lines beside them have theirs).
+   * The platforms are then on the loops off the running line, which tells such a station from one the Shinkansen only
+   * runs past: give those loops the calling point.
+   */
+  private longPlatforms(st: Network['stations'][number]) {
+    if (this.edges.some((e) => e.shinkansen && e.stops.some((q) => q.name === st.n))) return;
+    for (const [x, z, calling] of st.p) {
+      if (calling) continue;
+      for (const e of this.edges) {
+        if (!e.shinkansen || e.main || e.stops.some((q) => q.name === st.n)) continue;
+        let near = 15, at = -1;
+        for (let k = 0; k < e.x.length; k++) {
+          const d = Math.hypot(e.x[k] - x, e.z[k] - z);
+          if (d < near) (near = d), (at = e.s[k]);
+        }
+        if (at >= 0) e.stops.push({ s: at, name: st.n });
+      }
     }
   }
 
