@@ -3,6 +3,7 @@ import { createRenderer } from './engine';
 import { chosenStart, currentStart, keepStart } from './cells';
 import { Sound } from './sound';
 import { Announce } from './announce';
+import { Aerial } from './aerial';
 import { longCars, longSpeed, trainCars, trainColor, trainSpeed } from './color';
 import { Depot } from './depot';
 import { Fuji } from './fuji';
@@ -258,6 +259,11 @@ async function main() {
     setAuto(false);
   };
   $('auto').onclick = () => setAuto(!train.auto);
+  const aerial = new Aerial(area, track);
+  const toggleAerial = () => {
+    if (!aerial.toggle()) say('別ウィンドウを開けませんでした。ポップアップを許可してください。');
+  };
+  $('aerial').onclick = () => (toggleAerial(), $('aerial').blur());
   $('camera').onclick = () => setView(view + 1);
   $('mapsButton').onclick = () => (location.href = './');
   // the edit page opens on the place where the train is
@@ -284,6 +290,7 @@ async function main() {
     else if (k === 'k') nextMiniMap();
     else if (k === 'v') setAuto(!train.auto);
     else if (k === 'n') sound.toggle();
+    else if (k === 'p' && !e.ctrlKey && !e.metaKey) toggleAerial();
     else if (k === 't') env.time = (env.time + 2) % 24;
     else if (k === 'y') {
       const all = Object.keys(WEATHER_LABEL) as Weather[];
@@ -388,6 +395,7 @@ async function main() {
     const ear = view <= 1 || windowSide() ? camera.position : front;
     sound.update(dt, train.speed, train.notch, env.sheltered, env.rain, traffic.passing(ear, train), train.shinkansen);
     announce.update(dt, train, dest);
+    aerial.draw(dt, train, traffic.trains.map((t) => t.train), minimap.mode);
     if (shuttle && train.leaving === dest) {
       // over to the track that goes back, as a train does at the end of its run
       const there = dest;
