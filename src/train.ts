@@ -4,7 +4,7 @@
  */
 import * as THREE from './engine';
 import { mergeGeometries } from './engine';
-import type { Point, Spot, Track } from './track';
+import { MOUNTAIN, type Point, type Spot, type Track } from './track';
 
 const CAR = 19.6, GAP = 0.4;
 export const POWER = 5, BRAKE = 8; // notches
@@ -12,6 +12,8 @@ export const POWER = 5, BRAKE = 8; // notches
 const SLOWING = 0.6, APPROACH = 40, CREEP = 0.14;
 const LIMIT = 200 / 3.6;
 const TRAM_CAR = 13, TRAM_LIMIT = 50 / 3.6;
+// a mountain train is always the same: short cars, few of them, and slow
+export const MOUNTAIN_CARS = 3, MOUNTAIN_CAR = 15, MOUNTAIN_SPEED = 40; // metres, km/h
 const LONG_CAR = 24.6, LONG_LIMIT = 285 / 3.6, LONG_SLOWING = 0.7, NOSE = 10; // the Shinkansen
 
 /** The colour of a line, going by its name. */
@@ -115,11 +117,14 @@ export class Train {
 
   private slowing = SLOWING;
   readonly shinkansen: boolean;
+  readonly mountain: boolean;
 
-  constructor(private track: Track, start: Spot, count = start.edge.tram ? 1 : start.edge.shinkansen ? 16 : 6, color?: number) {
+  constructor(private track: Track, start: Spot, count = start.edge.tram ? 1 : start.edge.shinkansen ? 16 : MOUNTAIN.test(start.edge.name) ? MOUNTAIN_CARS : 6, color?: number) {
     const long = (this.shinkansen = start.edge.shinkansen);
-    this.car = start.edge.tram ? TRAM_CAR : long ? LONG_CAR : CAR;
-    this.limit = start.edge.tram ? TRAM_LIMIT : long ? LONG_LIMIT : LIMIT;
+    const mountain = (this.mountain = !start.edge.tram && !long && MOUNTAIN.test(start.edge.name));
+    this.car = start.edge.tram ? TRAM_CAR : long ? LONG_CAR : mountain ? MOUNTAIN_CAR : CAR;
+    this.limit = start.edge.tram ? TRAM_LIMIT : long ? LONG_LIMIT : mountain ? MOUNTAIN_SPEED / 3.6 : LIMIT;
+    if (mountain) this.cruise = this.limit;
     if (long) (this.slowing = LONG_SLOWING), (this.cruise = LONG_LIMIT);
     this.head = { ...start };
     this.name = start.edge.name;

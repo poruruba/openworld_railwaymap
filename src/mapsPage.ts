@@ -381,7 +381,7 @@ async function main() {
   const last = chosenStart();
   if (last && have.has(cellKey(last.lat, last.lon))) {
     // what was driven; for a run not yet noted, as far as the line of the chosen route tells
-    const kind = last.kind ?? (last.line ? (last.line.includes('新幹線') ? '新幹線' : '電車') : '');
+    const kind = last.kind ?? (last.line ? (last.line.includes('新幹線') ? '新幹線' : /登山|箱根鉄道|ケーブル/.test(last.line) ? '登山鉄道' : '電車') : '');
     $('resume').textContent = `再開（${kind ? `${kind}: ` : ''}${last.name}${last.toward ? ` → ${last.toward}` : ''}）`;
     $('resume').hidden = false;
     $('resume').onclick = () => (location.href = 'play.html');

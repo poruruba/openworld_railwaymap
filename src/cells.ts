@@ -23,7 +23,7 @@ export interface Start {
   /** the cells along the chosen way: loaded however far from the start they are */
   way?: string[];
   /** what was driven from here: noted by the game once it has put the train on the track */
-  kind?: '新幹線' | '電車' | '路面電車';
+  kind?: '新幹線' | '電車' | '路面電車' | '登山鉄道';
 }
 
 const FIRST_START: Start = { name: '新橋', lat: 35.6664, lon: 139.7584, toward: '東京', stops: ['新橋', '有楽町', '東京'] };

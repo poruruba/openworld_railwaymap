@@ -15,9 +15,9 @@ import { RouteMap } from './routemap';
 import { Environment, WEATHER_LABEL, type Weather } from './environment';
 import { Scenery } from './scenery';
 import { materials } from './textures';
-import { Track, type Edge, type Spot } from './track';
+import { MOUNTAIN, Track, type Edge, type Spot } from './track';
 import { Traffic } from './traffic';
-import { BRAKE, POWER, Train, setTrainLights } from './train';
+import { BRAKE, MOUNTAIN_CAR, MOUNTAIN_CARS, MOUNTAIN_SPEED, POWER, Train, setTrainLights } from './train';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const VIEWS = ['前面', '運転席', '後ろから', '沿線', '空から', '右の車窓から', '左の車窓から', '真上から'];
@@ -182,17 +182,18 @@ async function main() {
       if (!track.advance({ ...spot }, 300)) spot.dir = -1; // at the end of a line, face the way it goes
     }
     const long = spot.edge.shinkansen;
-    const cars = spot.edge.tram ? 1 : long ? longCars.get() : trainCars();
-    track.advance(spot, spot.edge.tram ? 6.7 : cars * (long ? 12.5 : 10)); // the middle of the train at the mark
+    const mountain = !spot.edge.tram && !long && MOUNTAIN.test(spot.edge.name);
+    const cars = spot.edge.tram ? 1 : long ? longCars.get() : mountain ? MOUNTAIN_CARS : trainCars();
+    track.advance(spot, spot.edge.tram ? 6.7 : cars * (long ? 12.5 : mountain ? (MOUNTAIN_CAR + 0.4) / 2 : 10)); // the middle of the train at the mark
     train = new Train(track, spot, cars, long ? trainColor(0x1d5fc4) : trainColor());
-    train.cruise = (long ? longSpeed.get() : trainSpeed()) / 3.6;
+    train.cruise = (long ? longSpeed.get() : mountain ? MOUNTAIN_SPEED : trainSpeed()) / 3.6;
     if (!turning) traffic.clear(), roadCars.clear();
     traffic.keepOff(train.spot, shuttle ? bound(dest) : null);
     scene.add(train.group);
   };
   startAt(list.value);
   // for the map page to say what would be resumed
-  if (list.value === area.start) keepStart({ ...chosenStart()!, kind: train.shinkansen ? '新幹線' : train.spot.edge.tram ? '路面電車' : '電車' });
+  if (list.value === area.start) keepStart({ ...chosenStart()!, kind: train.shinkansen ? '新幹線' : train.spot.edge.tram ? '路面電車' : train.mountain ? '登山鉄道' : '電車' });
 
   // ---------------- sound
   for (const kind of ['keydown', 'pointerdown']) window.addEventListener(kind, () => sound.wake());

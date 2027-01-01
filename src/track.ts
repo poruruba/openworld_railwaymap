@@ -9,6 +9,10 @@ import { round } from './round';
 export const STEP = 5;
 const GRADE = 0.033;
 const LONG_GRADE = 0.02; // the Shinkansen climbs more gently
+// and a mountain railway far more steeply: held to the others' grade it would stand high above the valley it climbs
+const MOUNTAIN_GRADE = 0.08;
+/** The names of the mountain railways: add others here. */
+export const MOUNTAIN = /登山|箱根鉄道|ケーブル/;
 const STOREY = 7; // a viaduct above the ground
 // The map's layers say what is above what, not how high: the crossings keep the order, so each further layer adds little.
 const HIGHER = 2.5;
@@ -147,7 +151,7 @@ export class Track {
     }
     const from: number[] = [], to: number[] = [], len: number[] = [], grade: number[] = [];
     this.edges.forEach((e, i) => {
-      for (let k = 1; k < e.x.length; k++) from.push(id[i][k - 1]), to.push(id[i][k]), len.push(e.s[k] - e.s[k - 1]), grade.push(e.shinkansen ? LONG_GRADE : GRADE);
+      for (let k = 1; k < e.x.length; k++) from.push(id[i][k - 1]), to.push(id[i][k]), len.push(e.s[k] - e.s[k - 1]), grade.push(e.shinkansen ? LONG_GRADE : MOUNTAIN.test(e.name) ? MOUNTAIN_GRADE : GRADE);
     });
 
     // how long the bridge or tunnel is that each piece of one is part of
