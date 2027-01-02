@@ -17,7 +17,7 @@ import { Scenery } from './scenery';
 import { materials } from './textures';
 import { MOUNTAIN, Track, type Edge, type Spot } from './track';
 import { Traffic } from './traffic';
-import { BRAKE, MOUNTAIN_CAR, MOUNTAIN_CARS, MOUNTAIN_SPEED, POWER, Train, setTrainLights } from './train';
+import { BRAKE, MOUNTAIN_CARS, POWER, SMALL_CAR, SMALL_SPEED, Train, setTrainLights } from './train';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const VIEWS = ['前面', '運転席', '後ろから', '沿線', '空から', '右の車窓から', '左の車窓から', '真上から'];
@@ -183,12 +183,12 @@ async function main() {
     }
     const long = spot.edge.shinkansen;
     const mountain = !spot.edge.tram && !long && MOUNTAIN.test(spot.edge.name);
-    const cars = spot.edge.tram ? 1 : long ? longCars.get() : mountain ? MOUNTAIN_CARS : trainCars();
-    track.advance(spot, spot.edge.tram ? 6.7 : cars * (long ? 12.5 : mountain ? (MOUNTAIN_CAR + 0.4) / 2 : 10)); // the middle of the train at the mark
+    const cars = spot.edge.tram ? (spot.edge.light ? 2 : 1) : long ? longCars.get() : mountain ? MOUNTAIN_CARS : trainCars();
+    track.advance(spot, spot.edge.tram ? cars * 6.45 : cars * (long ? 12.5 : mountain ? (SMALL_CAR + 0.4) / 2 : 10)); // the middle of the train at the mark
     train = new Train(track, spot, cars, long ? trainColor(0x1d5fc4) : trainColor());
     // it is at this station already: other calling marks of it just ahead are not the next stop
     train.hold(name, 0);
-    train.cruise = (long ? longSpeed.get() : mountain ? MOUNTAIN_SPEED : trainSpeed()) / 3.6;
+    train.cruise = (long ? longSpeed.get() : mountain ? SMALL_SPEED : trainSpeed()) / 3.6;
     if (!turning) traffic.clear(), roadCars.clear();
     traffic.keepOff(train.spot, shuttle ? bound(dest) : null);
     scene.add(train.group);

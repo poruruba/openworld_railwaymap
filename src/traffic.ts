@@ -138,7 +138,7 @@ export class Traffic {
       }
       return;
     }
-    if (player.shinkansen || player.spot.edge.tram) return;
+    if (player.shinkansen) return;
     const next = this.track.nextStop(player.middle, AWAIT, player.calledAt);
     // not where it would appear before the player's eyes
     if (next && next.distance > 120 && next.name !== this.met) this.await(player, next.name, next.distance);
@@ -315,7 +315,7 @@ export class Traffic {
     // they close so fast that they are met far too often unless held back: one at a time, and not soon after the last
     if (start.edge.shinkansen && (this.clock < this.nextLong || this.trains.some((t) => t.train.shinkansen))) return;
     // there must be track for the whole train behind its front
-    if (!this.track.advance({ ...spot, dir: spot.dir === 1 ? -1 : 1 }, start.edge.tram ? 20 : start.edge.shinkansen ? 420 : 170)) return;
+    if (!this.track.advance({ ...spot, dir: spot.dir === 1 ? -1 : 1 }, start.edge.tram ? 30 : start.edge.shinkansen ? 420 : 170)) return;
     const train = new Train(this.track, spot);
     train.auto = true;
     train.speed = 12;

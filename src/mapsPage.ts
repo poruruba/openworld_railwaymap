@@ -138,6 +138,18 @@ async function main() {
   };
   const ready = () => chosen.length > 0 && have.has(cellKey(chosen[0].lat, chosen[0].lon));
 
+  /** The downloaded cells a run from what is chosen would use: along the way, or else round the station. */
+  const inUse = () => {
+    if (route) return cellsAlong(route.path).filter((k) => have.has(k));
+    if (chosen.length !== 1) return [];
+    // as far as the game loads round a start (src/world.ts)
+    const a = chosen[0];
+    return [...have].filter((k) => {
+      const [i, j] = k.split('_').map(Number), lat = (i + 0.5) * CLAT, lon = (j + 0.5) * CLON;
+      return Math.abs(lat - a.lat) * 110920 <= 7000 && Math.abs(lon - a.lon) * 111320 * Math.cos((a.lat * Math.PI) / 180) <= 7000;
+    });
+  };
+
   // ---------------- the panel
   const panel = () => {
     const full = chosen.length >= 2, need = wanted.length;
@@ -154,6 +166,10 @@ async function main() {
     $('run').hidden = !ready() || (full && (!route || need > 0));
     // also there beside the button to resume, to put that aside and choose afresh
     $('clear').hidden = !chosen.length && $('resume').hidden;
+    const old = server ? inUse() : [];
+    $('again').hidden = !old.length || old.length > MAX_CELLS;
+    $('again').textContent = `地図を取り直す（${old.length} マス）`;
+    $<HTMLButtonElement>('again').disabled = busy;
     $('busy').hidden = !busy;
   };
 
@@ -395,6 +411,10 @@ async function main() {
   };
   $('get').onclick = () => {
     if (canDownload()) void ask({ cells: wanted });
+  };
+  $('again').onclick = () => {
+    const old = inUse();
+    if (canDownload() && confirm(`ダウンロード済みの ${old.length} マスを、最新の地図で取り直します。数分かかることがあります。よろしいですか？`)) void ask({ cells: old, refresh: true });
   };
   $('run').onclick = () => {
     const a = chosen[0], b = chosen.length > 1 ? chosen[chosen.length - 1] : undefined;

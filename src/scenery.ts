@@ -122,7 +122,8 @@ export class Scenery {
    * can, as trains here keep left, narrowed to stay clear of the trains on a neighbouring track.
    */
   private platformAt(e: Edge, k: number) {
-    if (k + 1 >= e.x.length || !e.bays.some((q) => Math.abs(e.s[k] - q.s) <= platformHalf(e))) return null;
+    // any of the piece to the next sample within a platform's reach (a tram stop is cut to its length where it is drawn)
+    if (k + 1 >= e.x.length || !e.bays.some((q) => (e.tram ? e.s[k + 1] > q.s - platformHalf(e) && e.s[k] < q.s + platformHalf(e) : Math.abs(e.s[k] - q.s) <= platformHalf(e)))) return null;
     let best: { side: number; width: number } | null = null;
     for (const side of [1, -1]) {
       const room = this.room(e, k, side);
@@ -427,6 +428,7 @@ export class Scenery {
     const tunnelWall: THREE.BufferGeometry[] = [], tunnelRoof: THREE.BufferGeometry[] = [], tunnelFloor: THREE.BufferGeometry[] = [];
     const darkWall: THREE.BufferGeometry[] = [], darkRoof: THREE.BufferGeometry[] = [], darkFloor: THREE.BufferGeometry[] = [], darkBed: THREE.BufferGeometry[] = [];
     const longBed: THREE.BufferGeometry[] = [], darkLongBed: THREE.BufferGeometry[] = [], gravel: THREE.BufferGeometry[] = [];
+    const piers: { e: Edge; k: number; turn: number; stone: boolean }[] = [];
     for (const [e, ks] of runs) {
       for (let from = 0; from < ks.length; ) {
         let to = from;
@@ -446,8 +448,8 @@ export class Scenery {
         // in a tunnel and away from any station: the light is low there
         const far = ids.map((k) => this.halts.every((h) => Math.hypot(h.x - e.x[k], h.z - e.z[k]) > 160));
         const lit = (i: number) => under(i) && !far[i], dark = (i: number) => under(i) && far[i];
-        // a mountain line's sides are its ballast, no wider than its bed
-        const mountain = MOUNTAIN.test(e.name), ballasted = mountain && !e.bridge, verge = mountain ? 1.75 : 2.3;
+        // on a mountain line and a tramway the sides are the ballast, no wider than the bed
+        const mountain = MOUNTAIN.test(e.name) || e.tram, ballasted = mountain && !e.bridge, verge = mountain ? 1.75 : 2.3;
         // what is concrete elsewhere is the colour of ballast on a mountain line, away from its bridges
         const skin = mountain && !e.bridge ? gravel : deck;
         if (!e.street) {
@@ -491,11 +493,7 @@ export class Scenery {
           [1, -1].forEach((s, j) => skin.push(ribbon(side(s * verge, e.shinkansen ? 0.6 : mountain ? -0.3 : 0.3), side(s * verge, -1.6), v, (i) => raised(i) && !(next[j][i] && next[j][i + 1]) && !this.inTheWay(e, ids[i], normal[i], s) && !this.inTheWay(e, ids[i + 1], normal[i + 1], s))));
           ids.forEach((k, i) => {
             if (k % 5 !== 0 || clear[i] <= 2.4 || this.overTrack(e, k)) return;
-            // from under the deck down into the ground as it is drawn, which by a river or a cutting is below the land's own height
-            const h = e.y[k] - 1.4 - this.footing(e.x[k], e.z[k]), pier = new THREE.BoxGeometry(1.4, h, 3).toNonIndexed();
-            pier.rotateY(Math.atan2(normal[i][0], normal[i][1]) + Math.PI / 2);
-            pier.translate(e.x[k], e.y[k] - 1.6 - h / 2 + 0.2, e.z[k]);
-            skin.push(pier);
+            piers.push({ e, k, turn: Math.atan2(normal[i][0], normal[i][1]) + Math.PI / 2, stone: skin === gravel });
           });
         }
         if (ids.some((_k, i) => clear[i] < -6)) {
@@ -532,6 +530,36 @@ export class Scenery {
       const drawn = parts.filter((g) => g.getAttribute('position')!.count);
       if (!drawn.length) continue;
       this.mesh(t, mergeGeometries(drawn), m, t.group, shadow);
+      for (const g of parts) g.dispose();
+    }
+    if (piers.length) void this.piers(t, piers);
+  }
+
+  /** The piers under a raised track, leaving out those that would stand in a road. */
+  private async piers(t: Tile, wanted: { e: Edge; k: number; turn: number; stone: boolean }[]) {
+    // a road beside the tile's edge is listed with the tile next door
+    const near = await Promise.all([-1, 0, 1].flatMap((i) => [-1, 0, 1].map((j) => this.area.tile('roads', t.tx + i, t.ty + j) as Promise<number[][]>)));
+    if (t.dead) return;
+    const ways = near.flatMap((list) => (Array.isArray(list) ? list : []));
+    const inRoad = (x: number, z: number, deck: number) => ways.some(([w, rank, ...p]) => {
+      const reach = w / 20 + 1.2; // half the road, and most of the pier
+      for (let i = 0; i + 5 < p.length; i += 3) {
+        const ax = p[i] / 10, az = p[i + 1] / 10, dx = p[i + 3] / 10 - ax, dz = p[i + 4] / 10 - az;
+        const f = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz || 1)));
+        // a road that runs above the deck is none of the pier's concern
+        if (Math.hypot(ax + dx * f - x, az + dz * f - z) < reach && this.roadHeight(x, z, dx, dz, p[i + 2] / 10, rank) < deck - 1.5) return true;
+      }
+      return false;
+    });
+    for (const stone of [false, true]) {
+      const parts = wanted.filter((q) => q.stone === stone && !inRoad(q.e.x[q.k], q.e.z[q.k], q.e.y[q.k])).map(({ e, k, turn }) => {
+        // from under the deck down into the ground as it is drawn, which by a river or a cutting is below the land's own height
+        const h = e.y[k] - 1.4 - this.footing(e.x[k], e.z[k]), pier = new THREE.BoxGeometry(1.4, h, 3).toNonIndexed();
+        pier.rotateY(turn);
+        return pier.translate(e.x[k], e.y[k] - 1.6 - h / 2 + 0.2, e.z[k]);
+      });
+      if (!parts.length) continue;
+      this.mesh(t, mergeGeometries(parts), stone ? this.mat.gravel : this.mat.deck, t.group, true);
       for (const g of parts) g.dispose();
     }
   }
@@ -646,14 +674,18 @@ export class Scenery {
     const roofs: THREE.BufferGeometry[] = [], posts: THREE.BufferGeometry[] = [], boards = new Map<THREE.Material, THREE.BufferGeometry[]>();
     for (const { e, k } of this.samples.get(`${t.tx}_${t.ty}`) ?? [])
       for (const stop of e.bays) {
-        if (Math.abs(e.s[k] - stop.s) > platformHalf(e) || k + 1 >= e.x.length) continue;
+        if (k + 1 >= e.x.length) continue;
+        const half = platformHalf(e), from = Math.max(e.s[k], stop.s - half), to = Math.min(e.s[k + 1], stop.s + half);
+        if (e.tram ? to <= from : Math.abs(e.s[k] - stop.s) > half) continue;
         const dx = e.x[k + 1] - e.x[k], dz = e.z[k + 1] - e.z[k], d = Math.hypot(dx, dz) || 1;
         const at = this.platformAt(e, k);
         if (at) {
           const s = at.side, w = at.width, off = e.tram ? 2.3 : PLATFORM_EDGE + w / 2, nx = (dz / d) * s, nz = (-dx / d) * s, x = e.x[k] + dx / 2 + nx * off, z = e.z[k] + dz / 2 + nz * off;
           if (e.tram) {
-            slabs.push(new THREE.BoxGeometry(1.6, 0.5, d + 0.15).toNonIndexed().rotateY(Math.atan2(dx, dz)).translate(x, e.y[k] + 0.15, z));
-            if (Math.abs(e.s[k] - stop.s) < 3) {
+            // only as much of this piece as belongs to the stop
+            const mid = ((from + to) / 2 - e.s[k]) / (e.s[k + 1] - e.s[k]) - 0.5;
+            slabs.push(new THREE.BoxGeometry(1.6, 0.5, to - from + 0.15).toNonIndexed().rotateY(Math.atan2(dx, dz)).translate(x + dx * mid, e.y[k] + 0.15, z + dz * mid));
+            if (e.s[k] <= stop.s && stop.s < e.s[k + 1]) {
               const m = this.sign(stop.name, lineColor(e.name));
               const list = boards.get(m) ?? boards.set(m, []).get(m)!;
               for (const face of [1, -1])

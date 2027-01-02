@@ -12,9 +12,10 @@ export const POWER = 5, BRAKE = 8; // notches
 const SLOWING = 0.6, APPROACH = 40, CREEP = 0.14;
 const SWITCHBACK = 60; // metres: a track ending this near ahead of a mountain train is where it turns back
 const LIMIT = 200 / 3.6;
-const TRAM_CAR = 13, TRAM_LIMIT = 50 / 3.6;
-// a mountain train is always the same: short cars, few of them, and slow
-export const MOUNTAIN_CARS = 2, MOUNTAIN_CAR = 15, MOUNTAIN_SPEED = 45; // metres, km/h
+// trams and mountain trains have the same small car, shorter, narrower and lower than a train's, and are as slow
+export const SMALL_CAR = 12.5, SMALL_SPEED = 45; // metres, km/h
+const SMALL_WIDE = 2.2 / 2.95, SMALL_TALL = 0.9;
+export const MOUNTAIN_CARS = 2;
 const LONG_CAR = 24.6, LONG_LIMIT = 285 / 3.6, LONG_SLOWING = 0.7, NOSE = 10; // the Shinkansen
 
 /** The colour of a line, going by its name. */
@@ -122,11 +123,12 @@ export class Train {
   readonly shinkansen: boolean;
   readonly mountain: boolean;
 
-  constructor(private track: Track, start: Spot, count = start.edge.tram ? 1 : start.edge.shinkansen ? 16 : MOUNTAIN.test(start.edge.name) ? MOUNTAIN_CARS : 6, color?: number) {
+  constructor(private track: Track, start: Spot, count = start.edge.tram ? (start.edge.light ? 2 : 1) : start.edge.shinkansen ? 16 : MOUNTAIN.test(start.edge.name) ? MOUNTAIN_CARS : 6, color?: number) {
     const long = (this.shinkansen = start.edge.shinkansen);
     const mountain = (this.mountain = !start.edge.tram && !long && MOUNTAIN.test(start.edge.name));
-    this.car = start.edge.tram ? TRAM_CAR : long ? LONG_CAR : mountain ? MOUNTAIN_CAR : CAR;
-    this.limit = start.edge.tram ? TRAM_LIMIT : long ? LONG_LIMIT : mountain ? MOUNTAIN_SPEED / 3.6 : LIMIT;
+    const small = start.edge.tram || mountain;
+    this.car = small ? SMALL_CAR : long ? LONG_CAR : CAR;
+    this.limit = small ? SMALL_SPEED / 3.6 : long ? LONG_LIMIT : LIMIT;
     if (mountain) this.cruise = this.limit;
     if (long) (this.slowing = LONG_SLOWING), (this.cruise = LONG_LIMIT);
     this.head = { ...start };
@@ -155,12 +157,14 @@ export class Train {
         const mesh = new THREE.Mesh(g, m);
         mesh.castShadow = true;
         mesh.scale.z = this.car / CAR;
+        if (small) (mesh.scale.x = SMALL_WIDE), (mesh.scale.y = SMALL_TALL);
         car.add(mesh);
       }
       for (const end of [-1, 1]) {
         if (!(i === 0 && end === 1) && !(i === count - 1 && end === -1)) continue;
         const face = new THREE.Mesh(parts.face, dark);
         face.position.z = (end * this.car) / 2;
+        if (small) (face.scale.x = SMALL_WIDE), (face.scale.y = SMALL_TALL);
         car.add(face);
       }
     }

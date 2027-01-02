@@ -24,13 +24,13 @@ const SHORT = 60; // a tunnel shorter than this is only something laid over the 
 // So is a longer one, up to this, if it is only one layer down and no other railway runs over it: a station
 // or a road built across the line, not a line that dives.
 const COVERED = 600;
-const [BRIDGE, TUNNEL, EMBANKMENT, CUTTING, IS_VIADUCT, TRAM, STREET] = [1, 2, 4, 8, 16, 32, 64];
+const [BRIDGE, TUNNEL, EMBANKMENT, CUTTING, IS_VIADUCT, TRAM, STREET, LIGHT] = [1, 2, 4, 8, 16, 32, 64, 128];
 
 /** How far a platform reaches each way from a calling point: room for the six cars trains have. */
 export const PLATFORM_HALF = 61;
 const SHINKANSEN_HALF = 201; // sixteen cars of 25 m
-const MOUNTAIN_HALF = 16; // two cars of 15 m
-export const platformHalf = (e: Edge) => (e.tram ? 12 : e.shinkansen ? SHINKANSEN_HALF : MOUNTAIN.test(e.name) ? MOUNTAIN_HALF : PLATFORM_HALF);
+const MOUNTAIN_HALF = 14; // two cars of 12.5 m
+export const platformHalf = (e: Edge) => (e.tram ? (e.light ? 13 : 6.5) : e.shinkansen ? SHINKANSEN_HALF : MOUNTAIN.test(e.name) ? MOUNTAIN_HALF : PLATFORM_HALF);
 export interface Edge {
   id: number;
   /** On a bridge or a viaduct, as the map has it. */
@@ -40,6 +40,8 @@ export interface Edge {
   level: number;
   main: boolean;
   tram: boolean;
+  /** Light rail: run as a tramway is, with two cars. */
+  light: boolean;
   /** Standard gauge, long platforms and its own trains. */
   shinkansen: boolean;
   /** Laid in the road: no ballast, rails level with the surface. */
@@ -87,7 +89,7 @@ export class Track {
         x[k] = p[j * 2] + (p[j * 2 + 2] - p[j * 2]) * t;
         z[k] = p[j * 2 + 1] + (p[j * 2 + 3] - p[j * 2 + 1]) * t;
       }
-      const edge = { id: i, bridge: !!(e.f & (BRIDGE | IS_VIADUCT)), a: e.a, b: e.b, level: e.l, main: e.k === 1, tram: !!(e.f & TRAM), street: !!(e.f & STREET), shinkansen: e.n.includes('新幹線'), name: e.n, x, y, z, s, length, stops: [], bays: [] };
+      const edge = { id: i, bridge: !!(e.f & (BRIDGE | IS_VIADUCT)), a: e.a, b: e.b, level: e.l, main: e.k === 1, tram: !!(e.f & TRAM) || (!!(e.f & LIGHT) && !MOUNTAIN.test(e.n)), light: !!(e.f & LIGHT), street: !!(e.f & STREET), shinkansen: e.n.includes('新幹線'), name: e.n, x, y, z, s, length, stops: [], bays: [] };
       this.edges.push(edge);
       (this.at[e.a] ??= []).push(i);
       (this.at[e.b] ??= []).push(i);
@@ -158,7 +160,7 @@ export class Track {
     }
     const from: number[] = [], to: number[] = [], len: number[] = [], grade: number[] = [];
     this.edges.forEach((e, i) => {
-      for (let k = 1; k < e.x.length; k++) from.push(id[i][k - 1]), to.push(id[i][k]), len.push(e.s[k] - e.s[k - 1]), grade.push(e.shinkansen ? LONG_GRADE : MOUNTAIN.test(e.name) ? MOUNTAIN_GRADE : GRADE);
+      for (let k = 1; k < e.x.length; k++) from.push(id[i][k - 1]), to.push(id[i][k]), len.push(e.s[k] - e.s[k - 1]), grade.push(e.shinkansen ? LONG_GRADE : e.tram || MOUNTAIN.test(e.name) ? MOUNTAIN_GRADE : GRADE);
     });
 
     // how long the bridge or tunnel is that each piece of one is part of
@@ -346,8 +348,18 @@ export class Track {
         if (n.length !== 2 || forced[v] || level.has(v) || floor[v] > ceil[v]) continue;
         y[v] = Math.max(floor[v], Math.min(ceil[v], (y[n[0]] + y[n[1]]) / 2));
       }
+    // The rails stand on their bed, but where they run in a street lie just clear of the road's surface: from one to the other they ease, over
+    // some thirty metres, as a step at every change shakes the track
+    const lift = new Float32Array(count).fill(0.35);
+    this.edges.forEach((e, i) => e.street && id[i].forEach((v) => (lift[v] = 0.25)));
+    for (let changed = true; changed; ) {
+      changed = false;
+      for (let k = 0; k < from.length; k++)
+        for (const [u, v] of [[from[k], to[k]], [to[k], from[k]]])
+          if (lift[u] + 0.01 * len[k] < lift[v] - 0.001) (lift[v] = lift[u] + 0.01 * len[k]), (changed = true);
+    }
     this.edges.forEach((e, i) => {
-      for (let k = 0; k < e.x.length; k++) e.y[k] = y[id[i][k]] + (e.street ? 0.08 : 0.35);
+      for (let k = 0; k < e.x.length; k++) e.y[k] = y[id[i][k]] + lift[id[i][k]];
     });
   }
 
@@ -463,7 +475,7 @@ export class Track {
           for (let j = -1; j <= 1; j++)
             for (const [e, k] of grid.get(key(x + i * 50, z + j * 50)) ?? []) {
               const d = Math.hypot(e.x[k] - x, e.z[k] - z);
-              if (e.shinkansen && !exact) continue;
+              if ((e.shinkansen || (e.tram && !e.light)) && !exact) continue; // a tram stop is mapped on its track: a point beside it is something else's
               const to = e.main ? best : side;
               if (d < reach && d < (to.get(e)?.[0] ?? Infinity)) to.set(e, [d, e.s[k]]);
             }

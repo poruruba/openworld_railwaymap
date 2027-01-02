@@ -95,10 +95,10 @@ function maps(): Plugin {
   };
 
   /** The script arguments a request asks for, or nothing if it is not one the map page makes. */
-  const wanted = ({ cell, cells }: Record<string, unknown>): string[] | null => {
+  const wanted = ({ cell, cells, refresh }: Record<string, unknown>): string[] | null => {
     if (typeof cell === 'string') return /^\d{2,3}_\d{3}$/.test(cell) ? [`--overview=${cell}`] : null;
     if (!Array.isArray(cells) || !cells.length || cells.length > 150 || !cells.every((c) => typeof c === 'string' && /^\d{3,4}_\d{4}$/.test(c))) return null;
-    return [`--cells=${cells.join(',')}`];
+    return [`--cells=${cells.join(',')}`, ...(refresh === true ? ['--refresh'] : [])];
   };
 
   const api = (req: IncomingMessage, res: ServerResponse) => {

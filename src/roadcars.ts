@@ -20,6 +20,8 @@ const NEAR = 500, GONE = 650, UNSEEN = 220; // metres from the train: where cars
 const SPACING = 45; // metres of road to a car
 const CRUISE = [8, 9, 11, 13, 17]; // m/s by rank of road
 const CELL = 100;
+// residential streets (rank 0) are only for the look of the town: no cars on them, and they make no room for more
+const driven = (link: Link) => link.rank > 0;
 
 interface Car {
   kind: number;
@@ -102,7 +104,7 @@ export class RoadCars {
     private heightAt: (x: number, z: number, dx: number, dz: number, up: number, rank: number) => number,
   ) {
     net.next.forEach((links, v) => {
-      if (!links.length) return;
+      if (!links.some(driven)) return;
       const key = `${Math.floor(net.x[v] / CELL)},${Math.floor(net.z[v] / CELL)}`;
       (this.cells.get(key) ?? this.cells.set(key, []).get(key)!).push(v);
     });
@@ -162,7 +164,7 @@ export class RoadCars {
     const { x, z, next } = this.net, hx = x[b] - x[a], hz = z[b] - z[a], h = Math.hypot(hx, hz) || 1;
     let best: Link | null = null, score = Infinity;
     for (const link of next[b]) {
-      if (link.to === a) continue;
+      if (link.to === a || !driven(link)) continue;
       const dx = x[link.to] - x[b], dz = z[link.to] - z[b], d = Math.hypot(dx, dz) || 1;
       const turn = Math.acos(Math.max(-1, Math.min(1, (hx * dx + hz * dz) / (h * d))));
       if (turn > 2.6) continue;
@@ -226,7 +228,7 @@ export class RoadCars {
     while (kind < KINDS.length - 1 && r >= KINDS[kind].share) r -= KINDS[kind++].share;
     if (!this.free[kind].length) return;
     const a = this.points[Math.floor(Math.random() * this.points.length)];
-    const link = next[a][Math.floor(Math.random() * next[a].length)];
+    const ways = next[a].filter(driven), link = ways[Math.floor(Math.random() * ways.length)];
     if (KINDS[kind].length > 10 && link.width < 7) return; // no buses down the narrow ones
     const d = Math.hypot(x[a] - focus.x, z[a] - focus.z);
     // the first ones may be close, as nobody has looked yet
@@ -262,7 +264,7 @@ export class RoadCars {
       if (ahead > half + 1.5 && ahead < reach + 8 && Math.abs(rx * car.dz - rz * car.dx) < 2.8) return 0;
     }
     if (car.ignore > 0) return Math.min(target, 3.5);
-    const junction = toEnd < 16 && this.net.next[car.b].length > 2;
+    const junction = toEnd < 16 && this.net.next[car.b].filter(driven).length > 2;
     for (const o of this.cars) {
       if (o === car) continue;
       const rx = o.x - car.x, rz = o.z - car.z;
@@ -290,7 +292,7 @@ export class RoadCars {
           for (const v of this.cells.get(`${i},${j}`) ?? []) {
             if (Math.hypot(this.net.x[v] - focus.x, this.net.z[v] - focus.z) > NEAR) continue;
             this.points.push(v);
-            for (const link of this.net.next[v]) metres += this.length(v, link.to) * (link.oneway ? 1 : 0.5);
+            for (const link of this.net.next[v]) if (driven(link)) metres += this.length(v, link.to) * (link.oneway ? 1 : 0.5);
           }
       this.wanted = Math.min(180, Math.round(metres / SPACING));
     }

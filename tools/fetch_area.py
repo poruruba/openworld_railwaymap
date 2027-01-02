@@ -6,7 +6,7 @@ the buildings beside the track; GSI Japan tiles for the elevation (the aerial ph
 Run:  python tools/fetch_area.py --station 品川 [--km 4]
       python tools/fetch_area.py --lat 35.681 --lon 139.767 --km 4
       python tools/fetch_area.py --cells 1981_6352,1981_6353
-Cells already there are not fetched again. The raw downloads are kept in tools/.cache.
+Cells already there are not fetched again, unless --refresh is given. The raw downloads are kept in tools/.cache.
 
 A cell holds only what the map has: heights of track and road are worked out by the game over all the cells it
 loads together (src/world.ts), so that they meet without a step.
@@ -29,8 +29,10 @@ CORRIDOR = 500  # roads and buildings this close to the track are kept
 MLAT = 110920.0
 
 BRIDGE, TUNNEL, EMBANKMENT, CUTTING, VIADUCT, TRAM = 1, 2, 4, 8, 16, 32
+LIGHT = 128  # light rail: 64 is taken by the game, for track in a street
 # how wide each class of road is drawn when the map does not give its lanes, and which lies on top
-ROADS = {'motorway': (9.0, 4), 'trunk': (13.0, 3), 'primary': (12.0, 3), 'secondary': (10.0, 2), 'tertiary': (7.5, 1)}
+ROADS = {'motorway': (9.0, 4), 'trunk': (13.0, 3), 'primary': (12.0, 3), 'secondary': (10.0, 2), 'tertiary': (7.5, 1),
+         'residential': (5.0, 0)}
 RAILS = '"railway"~"^(rail|light_rail|monorail|tram)$"'
 
 
@@ -48,9 +50,13 @@ def get(url, data=None):
     raise RuntimeError('download failed: ' + url)
 
 
+REFRESH = False  # ask for the map anew
+KEPT = 3600  # seconds: when refreshing, what has just come is still used, so that a failed run carries on
+
+
 def overpass(name, query):
     path = os.path.join(CACHE, name)
-    if os.path.exists(path):
+    if os.path.exists(path) and (not REFRESH or time.time() - os.path.getmtime(path) < KEPT):
         return json.load(open(path, encoding='utf-8'))['elements']
     body = urllib.parse.urlencode({'data': query}).encode()
     for attempt in range(8):
@@ -320,7 +326,7 @@ def bake(wanted, rail, cross, road, house):
             if t.get('railway') == 'tram' and not bridge:
                 level = min(0, level)  # a tram is not up in the air without a bridge, whatever its layer says
             flags = bridge * BRIDGE | tunnel * TUNNEL | (t.get('embankment', 'no') != 'no') * EMBANKMENT | (t.get('cutting', 'no') != 'no') * CUTTING
-            flags |= (t.get('bridge') == 'viaduct') * VIADUCT | (t.get('railway') == 'tram') * TRAM
+            flags |= (t.get('bridge') == 'viaduct') * VIADUCT | (t.get('railway') == 'tram') * TRAM | (t.get('railway') == 'light_rail') * LIGHT
             # yards, sidings and crossovers are kept: they are what connects the lines
             record = {'id': el['id'], 'l': level, 'f': flags, 'k': 0 if t.get('service') else 1, 'name': t.get('name', ''), 'n': ids, 'p': flat(geometry)}
             for c in touched(geometry, wanted):
@@ -407,8 +413,8 @@ def chunks(box, step):
 
 
 def fetch(wanted):
-    """Download the cells that are not there yet."""
-    wanted = {c for c in wanted if not os.path.exists(os.path.join(CELLS, f'{c[0]}_{c[1]}.json'))}
+    """Download the cells that are not there yet, or all of them when refreshing: none is touched until all has come."""
+    wanted = {c for c in wanted if REFRESH or not os.path.exists(os.path.join(CELLS, f'{c[0]}_{c[1]}.json'))}
     if not wanted:
         print('完了: 取得済みです', flush=True)
         return
@@ -445,6 +451,7 @@ def fetch(wanted):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--cells', help='cells to fetch, as I_J,I_J,...')
+    ap.add_argument('--refresh', action='store_true', help='fetch again the cells that are there already')
     ap.add_argument('--overview', metavar='I_J', help='only the lines and stations of one square of the map page')
     ap.add_argument('--oneway', action='store_true', help='add one-way directions to cells fetched before they were kept')
     ap.add_argument('--station', help='the cells around this station')
@@ -454,6 +461,8 @@ def main():
     ap.add_argument('--km', type=float, default=4.0, help='side of the square wanted')
     args = ap.parse_args()
     os.makedirs(CACHE, exist_ok=True)
+    global REFRESH
+    REFRESH = args.refresh
     if args.oneway:
         return add_oneway()
     if args.overview:
