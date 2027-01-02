@@ -461,6 +461,21 @@ export class Scenery {
           steel.push(ribbon(side(c + 0.035, 0), side(c - 0.035, 0), v), ribbon(side(c + 0.035, 0), side(c + 0.06, -0.16), v), ribbon(side(c - 0.035, 0), side(c - 0.06, -0.16), v));
         }
         const raised = (i: number) => clear[i] > 1.6 || clear[i + 1] > 1.6;
+        // where another track runs a little lower close by, the shoulder and the deck go down under its ballast, or they
+        // would lie over it. Its height is taken along the line from sample to sample, as the samples are far apart
+        const drop = ids.map((k) => {
+          let low = e.y[k];
+          this.around(e.x[k], e.z[k], 12, ({ e: o, k: j }) => {
+            if (o === e || j + 1 >= o.x.length) return;
+            const ax = o.x[j], az = o.z[j], dx = o.x[j + 1] - ax, dz = o.z[j + 1] - az;
+            const f = Math.max(0, Math.min(1, ((e.x[k] - ax) * dx + (e.z[k] - az) * dz) / (dx * dx + dz * dz || 1)));
+            const y = o.y[j] + (o.y[j + 1] - o.y[j]) * f;
+            if (y < low && e.y[k] - y < 2.5 && Math.hypot(ax + dx * f - e.x[k], az + dz * f - e.z[k]) < 5) low = y;
+          });
+          return e.y[k] - low;
+        });
+        // and no two neighbouring samples far apart in it, so that the piece between them is low enough as well
+        const sunk = drop.map((d, i) => Math.max(d, drop[i - 1] ?? 0, drop[i + 1] ?? 0));
         // track a little off the ground, too low for piers: walls close what would be seen under it
         // A mountain line is cut into its slope and stands out from it by turns: it has the shoulder all the way
         const above = mountain ? -6 : 0.8;
@@ -470,12 +485,12 @@ export class Scenery {
             const next = ids.map((k, i) => this.beside(e, k, normal[i], s));
             // out to the edge, or half way to a track alongside
             const off = ids.map((_k, i) => s * (next[i] ? next[i] / 2 + 0.05 : verge));
-            const line = (y: (k: number, x: number, z: number) => number) => ids.flatMap((k, i) => {
+            const line = (y: (k: number, x: number, z: number, i: number) => number) => ids.flatMap((k, i) => {
               const x = e.x[k] + normal[i][0] * off[i], z = e.z[k] + normal[i][1] * off[i];
-              return [x, y(k, x, z), z];
+              return [x, y(k, x, z, i), z];
             });
             // the shoulder, level with the underside of the ballast
-            (mountain ? gravel : deck).push(ribbon(side(0, -0.34), line((k) => e.y[k] - 0.34), v, (i) => low(i) && !raised(i)));
+            (mountain ? gravel : deck).push(ribbon(ids.flatMap((k, i) => [e.x[k], e.y[k] - 0.38 - sunk[i], e.z[k]]), line((k, _x, _z, i) => e.y[k] - 0.38 - sunk[i]), v, (i) => low(i) && !raised(i)));
             // and the wall, from the shoulder, or from under the deck where there is one
             const from = line((k) => e.y[k] - (e.y[k] - this.area.height(e.x[k], e.z[k]) > 1.6 ? 1.6 : 0.34));
             const to = line((k, x, z) => Math.min(e.y[k] - 1.6, this.footing(x, z)));
@@ -487,9 +502,9 @@ export class Scenery {
           const next = [1, -1].map((s) => ids.map((k, i) => this.beside(e, k, normal[i], s)));
           const edgeOf = (j: number, s: number, dy: number) => ids.flatMap((k, i) => {
             const off = s * Math.max(verge, next[j][i] / 2 + 0.05);
-            return [e.x[k] + normal[i][0] * off, e.y[k] + dy, e.z[k] + normal[i][1] * off];
+            return [e.x[k] + normal[i][0] * off, e.y[k] + dy - sunk[i], e.z[k] + normal[i][1] * off];
           });
-          for (const dy of [-0.4, -1.6]) skin.push(ribbon(edgeOf(0, 1, dy), edgeOf(1, -1, dy), v, raised));
+          for (const dy of [-0.45, -1.6]) skin.push(ribbon(edgeOf(0, 1, dy), edgeOf(1, -1, dy), v, raised));
           [1, -1].forEach((s, j) => skin.push(ribbon(side(s * verge, e.shinkansen ? 0.6 : mountain ? -0.3 : 0.3), side(s * verge, -1.6), v, (i) => raised(i) && !(next[j][i] && next[j][i + 1]) && !this.inTheWay(e, ids[i], normal[i], s) && !this.inTheWay(e, ids[i + 1], normal[i + 1], s))));
           ids.forEach((k, i) => {
             if (k % 5 !== 0 || clear[i] <= 2.4 || this.overTrack(e, k)) return;

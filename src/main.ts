@@ -34,7 +34,7 @@ async function main() {
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 0.95;
-  const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(62, 1, 0.3, 4000);
+  const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(62, 1, 1, 4000);
   const env = new Environment(scene), mat = materials(), scenery = new Scenery(area, track, mat, edits);
   const fuji = new Fuji(scene, [area.lat, area.lon]);
   env.time = 9;
