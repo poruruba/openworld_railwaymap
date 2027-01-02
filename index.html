@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Railway Map 地図</title>
     <style>html,body{color:#fff;background:#cfd6de;height:100%;margin:0;font:14px/1.6 Yu Gothic UI,Meiryo,sans-serif;overflow:hidden}canvas{cursor:pointer;touch-action:none;width:100%;height:100%;display:block}.box{background:#0c1018e6;border-radius:8px;padding:10px 14px;position:fixed}button{font:inherit;color:#fff;background:#222a38;border:1px solid #44506a;border-radius:6px;padding:2px 10px}button:disabled{opacity:.4}select{font:inherit;color:#fff;background:#222a38;border:1px solid #44506a;border-radius:6px;margin-left:6px;padding:1px 6px}#resume{width:100%;margin-bottom:8px}#colors button{cursor:pointer;border-radius:50%;width:22px;height:22px;margin:2px 4px 2px 0;padding:0}#colors button.on{border-color:#fff;box-shadow:0 0 0 2px #fff}#panel{width:280px;max-height:calc(100vh - 70px);top:12px;right:12px;overflow:auto}.key i{width:12px;height:12px;margin-right:6px;display:inline-block}#pair{white-space:pre-wrap}.key i.dot{border-radius:50%;width:8px;height:8px}#log{white-space:pre-wrap;margin:8px 0 0;font-size:12px}#log:empty{display:none}#busy{white-space:nowrap;background:#b45309;border:2px solid #ffd58a;align-items:center;gap:16px;padding:14px 24px;display:flex;top:14px;left:50%;transform:translate(-50%);box-shadow:0 6px 24px #00000073}#busy[hidden]{display:none}#busy b{font-size:20px;display:block}#busy i{border:5px solid #ffffff59;border-top-color:#fff;border-radius:50%;width:30px;height:30px;animation:.9s linear infinite turn}@keyframes turn{to{transform:rotate(360deg)}}#credit{color:#222;background:#ffffffb3;padding:0 6px;font-size:11px;position:fixed;bottom:4px;right:6px}</style>
-    <script type="module" crossorigin src="./assets/index-CyX9OlG1.js"></script>
+    <script type="module" crossorigin src="./assets/index-fBhHz3rK.js"></script>
     <link rel="modulepreload" crossorigin href="./assets/cells-ClXqT5qX.js">
     <link rel="modulepreload" crossorigin href="./assets/color-Csn_LRX5.js">
   </head>
@@ -17,6 +17,7 @@
       <div id="hint"></div>
       <div id="pair"></div>
       <div><button id="run" hidden>ここから走る</button> <button id="get" hidden>ダウンロード</button> <button id="clear" hidden>選び直す</button></div>
+      <div><button id="again" hidden></button></div>
       <pre id="log"></pre>
       <hr />
       <div>電車の色</div>
