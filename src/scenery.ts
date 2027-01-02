@@ -449,7 +449,7 @@ export class Scenery {
         const far = ids.map((k) => this.halts.every((h) => Math.hypot(h.x - e.x[k], h.z - e.z[k]) > 160));
         const lit = (i: number) => under(i) && !far[i], dark = (i: number) => under(i) && far[i];
         // on a mountain line and a tramway the sides are the ballast, no wider than the bed
-        const mountain = MOUNTAIN.test(e.name) || e.tram, ballasted = mountain && !e.bridge, verge = mountain ? 1.75 : 2.3;
+        const mountain = MOUNTAIN.test(e.name) || e.tram, ballasted = mountain && !e.bridge, verge = mountain ? 1.75 : e.shinkansen ? 2.3 : 2;
         // what is concrete elsewhere is the colour of ballast on a mountain line, away from its bridges
         const skin = mountain && !e.bridge ? gravel : deck;
         if (!e.street) {

@@ -2,7 +2,7 @@
  * Puts the cells around the start together into one map: track split where it joins, what it crosses, roads with
  * their bridges, ground and buildings. Heights are decided over the whole of it, so cells meet without a step.
  */
-import { Area, type Network } from './area';
+import { Area, BLOCK, type Network } from './area';
 import { CLAT, CLON, currentStart, listCells } from './cells';
 import type { RoadNet } from './roadcars';
 
@@ -131,45 +131,44 @@ export async function loadArea(): Promise<{ area: Area; network: Network; roadNe
   })));
 
   // ---------------- the ground: where no cell is loaded, as at the edge of the nearest one
-  const n = Math.round((2 * half) / GROUND) + 1, grid = new Int16Array(n * n);
+  const n = Math.round((2 * half) / GROUND) + 1;
   // by number, not by the "i_j" name: making a string for every point of the ground is slow
   const dems = new Map(loaded.map((l) => [l.c.i * 100000 + l.c.j, l.dem]));
-  // Looking through every cell for the nearest, point by point, takes too long on a long way. So for each square of
-  // BLOCK points a side, keep only the cells that can be the nearest to some point in it.
-  const BLOCK = 50, blocks = Math.ceil(n / BLOCK), reach = BLOCK * GROUND * Math.SQRT1_2; // from its middle to a corner
-  const nearest: (typeof cells)[] = [];
-  const candidates = (row: number, col: number) => {
-    const r = Math.floor(row / BLOCK), q = Math.floor(col / BLOCK);
-    let list = nearest[r * blocks + q];
-    if (!list) {
-      const mx = -half + (q + 0.5) * BLOCK * GROUND, mz = -half + (r + 0.5) * BLOCK * GROUND;
-      const far = cells.map((c) => Math.hypot(c.cx - mx, c.cz - mz)), limit = far.reduce((a, b) => Math.min(a, b)) + 2 * reach;
-      list = nearest[r * blocks + q] = cells.filter((_c, i) => far[i] <= limit);
-    }
-    return list;
-  };
-  for (let row = 0; row < n; row++) {
-    const pz = -half + row * GROUND, pa = lat - pz / M_LAT;
-    for (let col = 0; col < n; col++) {
-      const px = -half + col * GROUND, po = lon + px / mlon;
-      let a = pa, o = po, i = Math.floor(a / CLAT), j = Math.floor(o / CLON), dem = dems.get(i * 100000 + j);
-      if (!dem) {
-        let best = cells[0], far = 1e12;
-        for (const c of candidates(row, col)) {
-          const d = (c.cx - px) ** 2 + (c.cz - pz) ** 2;
-          if (d < far) (far = d), (best = c);
+  const ground = (bx: number, by: number) => {
+    const block = new Int16Array(BLOCK * BLOCK);
+    // Looking through every cell for the nearest, point by point, takes too long on a long way. So keep only the cells
+    // that can be the nearest to some point of this square, and only once a point outside the map turns up.
+    let near: typeof cells | undefined;
+    const candidates = () => {
+      const mx = -half + (bx + 0.5) * BLOCK * GROUND, mz = -half + (by + 0.5) * BLOCK * GROUND;
+      const far = cells.map((c) => Math.hypot(c.cx - mx, c.cz - mz));
+      const limit = far.reduce((a, b) => Math.min(a, b)) + 2 * BLOCK * GROUND * Math.SQRT1_2; // from its middle to a corner
+      return cells.filter((_c, i) => far[i] <= limit);
+    };
+    for (let row = 0; row < BLOCK; row++) {
+      const pz = -half + (by * BLOCK + row) * GROUND, pa = lat - pz / M_LAT;
+      for (let col = 0; col < BLOCK; col++) {
+        const px = -half + (bx * BLOCK + col) * GROUND, po = lon + px / mlon;
+        let a = pa, o = po, i = Math.floor(a / CLAT), j = Math.floor(o / CLON), dem = dems.get(i * 100000 + j);
+        if (!dem) {
+          let best = cells[0], far = 1e12;
+          for (const c of (near ??= candidates())) {
+            const d = (c.cx - px) ** 2 + (c.cz - pz) ** 2;
+            if (d < far) (far = d), (best = c);
+          }
+          (i = best.i), (j = best.j), (dem = dems.get(best.i * 100000 + best.j)!);
+          a = Math.max(i * CLAT, Math.min((i + 1) * CLAT, a));
+          o = Math.max(j * CLON, Math.min((j + 1) * CLON, o));
         }
-        (i = best.i), (j = best.j), (dem = dems.get(best.i * 100000 + best.j)!);
-        a = Math.max(i * CLAT, Math.min((i + 1) * CLAT, a));
-        o = Math.max(j * CLON, Math.min((j + 1) * CLON, o));
+        const u = Math.max(0, Math.min(DEM - 1e-6, (o / CLON - j) * DEM)), v = Math.max(0, Math.min(DEM - 1e-6, (a / CLAT - i) * DEM));
+        const k = Math.floor(u), l = Math.floor(v), fu = u - k, fv = v - l, at = l * (DEM + 1) + k;
+        block[row * BLOCK + col] = Math.round((dem[at] * (1 - fu) + dem[at + 1] * fu) * (1 - fv) + (dem[at + DEM + 1] * (1 - fu) + dem[at + DEM + 2] * fu) * fv);
       }
-      const u = Math.max(0, Math.min(DEM - 1e-6, (o / CLON - j) * DEM)), v = Math.max(0, Math.min(DEM - 1e-6, (a / CLAT - i) * DEM));
-      const k = Math.floor(u), l = Math.floor(v), fu = u - k, fv = v - l, at = l * (DEM + 1) + k;
-      grid[row * n + col] = Math.round((dem[at] * (1 - fu) + dem[at + 1] * fu) * (1 - fv) + (dem[at + DEM + 1] * (1 - fu) + dem[at + DEM + 2] * fu) * fv);
     }
-  }
+    return block;
+  };
   const aim = start.aim ? { x: x(start.aim[1]), z: z(start.aim[0]) } : undefined;
-  const area = new Area(lat, lon, half, GROUND, n, grid, start.name, start.toward, aim, start.line);
+  const area = new Area(lat, lon, half, GROUND, n, ground, start.name, start.toward, aim, start.line);
 
   area.covers = (px, pz) => dems.has(Math.floor((lat - pz / M_LAT) / CLAT) * 100000 + Math.floor((lon + px / mlon) / CLON));
 
