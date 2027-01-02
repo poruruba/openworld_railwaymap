@@ -18,6 +18,7 @@ const STOREY = 7; // a viaduct above the ground
 const HIGHER = 2.5;
 const CLEAR = 11.2; // the most a road or water underneath can ask for: one deck and the room over it
 const DEPTH = 9; // and of tunnel below it
+const MOUTH = 200; // metres out from a tunnel mouth within which the lowest ground is taken for its height
 const APART = 6.5; // between the rails of two tracks crossing
 const LONG = 150; // a bridge this long (in one run) carries a viaduct; a shorter one only spans what it must
 const SHORT = 60; // a tunnel shorter than this is only something laid over the track
@@ -192,6 +193,59 @@ export class Track {
       for (const n of [this.edges[i].a, this.edges[i].b])
         for (const j of this.at[n]) if (flags(j) & TUNNEL && !dives.has(j)) dives.add(j), queue.push(j);
 
+    // A tunnel through a hill is wanted on the straight line from mouth to mouth, not at a depth under the hill: that
+    // would set it high up inside the mountain, and drag the track outside up with it. A mouth is taken to be at the
+    // lowest ground along the track within MOUTH metres outside it, as the survey there is often up the hillside
+    const through = new Map<number, (s: number) => number>(), done = new Set<number>();
+    for (let first = 0; first < this.edges.length; first++) {
+      if (!(flags(first) & TUNNEL) || dives.has(first) || done.has(first)) continue;
+      const run = [first], mouths = new Set<number>();
+      done.add(first);
+      for (let q = 0; q < run.length; q++)
+        for (const n of [this.edges[run[q]].a, this.edges[run[q]].b])
+          for (const j of this.at[n]) {
+            if (!(flags(j) & TUNNEL)) mouths.add(n);
+            else if (!done.has(j)) done.add(j), run.push(j);
+          }
+      if (mouths.size < 2) continue; // it goes on out of the map
+      const ways = [...mouths].map((mouth) => {
+        let low = 1e9;
+        const out: [number, number, number][] = [[mouth, 0, -1]];
+        for (let q = 0; q < out.length; q++) {
+          const [n, gone, came] = out[q];
+          for (const j of this.at[n]) {
+            if (j === came || flags(j) & (TUNNEL | BRIDGE)) continue;
+            const e = this.edges[j], forth = e.a === n;
+            for (let k = 0; k < e.x.length; k++)
+              if (gone + (forth ? e.s[k] : e.length - e.s[k]) <= MOUTH) low = Math.min(low, area.height(e.x[k], e.z[k]));
+            if (gone + e.length < MOUTH) out.push([forth ? e.b : e.a, gone + e.length, j]);
+          }
+        }
+        // how far each junction of the tunnel is from this mouth
+        const far = new Map<number, number>([[mouth, 0]]);
+        for (let changed = true; changed; ) {
+          changed = false;
+          for (const j of run) {
+            const e = this.edges[j];
+            for (const [u, v] of [[e.a, e.b], [e.b, e.a]])
+              if (far.has(u) && far.get(u)! + e.length < (far.get(v) ?? 1e9) - 0.01) far.set(v, far.get(u)! + e.length), (changed = true);
+          }
+        }
+        return { far, height: low < 1e9 ? low : area.height(this.edges[first].x[0], this.edges[first].z[0]) };
+      });
+      for (const j of run) {
+        const e = this.edges[j];
+        through.set(j, (s) => {
+          let sum = 0, weights = 0;
+          for (const { far, height } of ways) {
+            const w = 1 / Math.max(1, Math.min(far.get(e.a)! + s, far.get(e.b)! + e.length - s));
+            (sum += height * w), (weights += w);
+          }
+          return sum / weights;
+        });
+      }
+    }
+
     const ground = new Float32Array(count), like = new Float32Array(count), pull = new Float32Array(count);
     const lo = new Float32Array(count).fill(-1e9), hi = new Float32Array(count).fill(1e9);
     const seen = new Uint8Array(count);
@@ -211,7 +265,8 @@ export class Track {
           }
         }
         let want = g, weight = 0.06;
-        if (tunnel) (want = g - DEPTH - 3 * Math.max(0, -e.level - 1)), (weight = 0.1), (hi[v] = Math.min(hi[v], g - DEPTH + 1));
+        const line = tunnel ? through.get(i) : undefined;
+        if (tunnel) (want = line ? Math.min(line(e.s[k]), g - DEPTH) : g - DEPTH - 3 * Math.max(0, -e.level - 1)), (weight = 0.1), (hi[v] = Math.min(hi[v], g - DEPTH + 1));
         else if (covered) weight = 0; // holds the line of what is on both sides of it
         else if (sunk) weight = 0.1; // the survey already has the floor of the cutting
         else if (viaduct) (want = g + STOREY + HIGHER * Math.min(2, Math.max(0, e.level - 1))), (weight = 0.1);
@@ -315,9 +370,10 @@ export class Track {
             for (const v of p) y[v] = clamp(v, mean);
           }
         if (round === rounds - 60) {
-          // nowhere steeper than GRADE: half way between the gentlest track that is nowhere lower and nowhere higher
-          const above = spread(y.slice(), -1), below = spread(y.slice(), 1);
-          for (let v = 0; v < count; v++) y[v] = clamp(v, (above[v] + below[v]) / 2);
+          // nowhere steeper than GRADE: the gentlest track that is nowhere higher. A railway cuts through a rise in the
+          // ground rather than climbs over it, and one high point must not float the line for a kilometre round
+          const below = spread(y.slice(), 1);
+          for (let v = 0; v < count; v++) y[v] = clamp(v, below[v]);
         }
       }
       // two tracks crossing: where they are still too close, the upper goes up, or the lower down if it is in a tunnel

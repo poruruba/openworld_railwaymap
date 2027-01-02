@@ -639,7 +639,19 @@ export class Scenery {
         for (const s of [0, 1]) {
           const a = across[i], b = across[i + 1];
           const corners: [number[], number, number][] = [[a.points[s], s / 2, a.v], [a.points[s + 1], (s + 1) / 2, a.v], [b.points[s + 1], (s + 1) / 2, b.v], [b.points[s], s / 2, b.v]];
-          for (const k of [0, 1, 2, 0, 2, 3]) pos.push(...corners[k][0]), uv.push(corners[k][1], corners[k][2]);
+          // on the ground the piece is cut small and each corner laid on it: a long flat piece lets a slope come through
+          const flat = !ups[i] && !ups[i + 1], [p0, p1, p2, p3] = corners.map((c) => c[0]);
+          const long = flat ? Math.ceil(Math.hypot(p3[0] - p0[0], p3[2] - p0[2]) / 2.5) || 1 : 1, wide = flat ? Math.ceil(half / 2 / 2) || 1 : 1;
+          const place = (f: number, g: number): [number[], number, number] => {
+            const mix = (k: number) => (p0[k] * (1 - f) + p1[k] * f) * (1 - g) + (p3[k] * (1 - f) + p2[k] * f) * g;
+            const x = mix(0), z = mix(2);
+            return [[x, flat ? this.surface(x, z) + 0.12 + rank * 0.015 : mix(1), z], (s + f) / 2, a.v + (b.v - a.v) * g];
+          };
+          for (let m = 0; m < long; m++)
+            for (let n = 0; n < wide; n++) {
+              const part = [place(n / wide, m / long), place((n + 1) / wide, m / long), place((n + 1) / wide, (m + 1) / long), place(n / wide, (m + 1) / long)];
+              for (const k of [0, 1, 2, 0, 2, 3]) pos.push(...part[k][0]), uv.push(part[k][1], part[k][2]);
+            }
         }
       }
     }
